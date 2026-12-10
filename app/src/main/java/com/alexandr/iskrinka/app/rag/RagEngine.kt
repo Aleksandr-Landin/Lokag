@@ -2,8 +2,9 @@ package com.alexandr.iskrinka.app.rag
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.tom-roush.pdfbox.pdmodel.PDDocument
-import com.tom-roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -25,6 +26,11 @@ data class Chunk(
 class RagEngine(private val context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("rag_prefs", Context.MODE_PRIVATE)
     private val chunkCache = mutableMapOf<String, List<Chunk>>()
+
+    init {
+        // Обязательная инициализация ресурсов PDFBox для Android
+        PDFBoxResourceLoader.init(context)
+    }
 
     // --- УПРАВЛЕНИЕ БАЗАМИ ---
     fun getBaseIds(): Set<String> = prefs.getStringSet("base_ids", emptySet()) ?: emptySet()
@@ -49,10 +55,8 @@ class RagEngine(private val context: Context) {
     }
 
     fun toggleBaseActive(id: String, isActive: Boolean) {
-        val bases = getAllBases().associateBy { it.id }.toMutableMap()
-        val base = bases[id] ?: return
-        val updated = base.copy(isActive = isActive)
-        saveBase(updated)
+        val base = getAllBases().find { it.id == id } ?: return
+        saveBase(base.copy(isActive = isActive))
     }
 
     fun deleteBase(id: String) {
@@ -115,7 +119,7 @@ class RagEngine(private val context: Context) {
         val headerRegex = Regex("(?m)^(#{1,3}\\s.+|Глава\\s+\\d+.*)$")
         val parts = text.split(headerRegex)
         var currentHeader = "Общий раздел"
-        
+
         for (part in parts) {
             val trimmed = part.trim()
             if (trimmed.isBlank()) continue
