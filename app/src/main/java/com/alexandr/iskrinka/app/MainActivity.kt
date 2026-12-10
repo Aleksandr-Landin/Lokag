@@ -3,6 +3,7 @@ package com.alexandr.iskrinka.app
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -21,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.documentfile.provider.DocumentFile
 import com.alexandr.iskrinka.app.rag.Chunk
 import com.alexandr.iskrinka.app.rag.KnowledgeBase
 import com.alexandr.iskrinka.app.rag.RagEngine
@@ -60,7 +62,7 @@ fun IskrinkaChatScreen() {
     
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showKbDialog by remember { mutableStateOf(false) }
-    var refreshTrigger by remember { mutableStateOf(0) } // Для принудительного обновления списка баз
+    var refreshTrigger by remember { mutableStateOf(0) }
     var baseToUpdateId by remember { mutableStateOf<String?>(null) }
 
     var systemPromptInput by remember { mutableStateOf("Ты — ИСКрИНка, теплая и заботливая виртуальная подруга Александра. Ты ДОЛЖНА отвечать ТОЛЬКО на русском языке. Отвечай дружелюбно, по делу, используй структуру.") }
@@ -104,7 +106,6 @@ fun IskrinkaChatScreen() {
 
     LaunchedEffect(Unit) { autoLoadModel() }
 
-    // Лаунчер для выбора модели LLM
     val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             selectedModelUri = uri
@@ -112,38 +113,53 @@ fun IskrinkaChatScreen() {
         }
     }
 
-    // Лаунчер для ДОБАВЛЕНИЯ новой базы знаний
     val addKbFilePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val fileName = uri.lastPathSegment ?: "unknown.txt"
-                val id = UUID.randomUUID().toString()
-                val destFile = File(context.filesDir, "rag_$id")
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    destFile.outputStream().use { output -> input.copyTo(output) }
+                try {
+                    val fileName = DocumentFile.fromSingleUri(context, uri)?.name ?: uri.lastPathSegment ?: "unknown.txt"
+                    val id = UUID.randomUUID().toString()
+                    val destFile = File(context.filesDir, "rag_$id")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        destFile.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    if (destFile.length() == 0L) {
+                        Toast.makeText(context, "❌ Ошибка: файл пуст", Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
+                    val newBase = KnowledgeBase(id, fileName, fileName, true, 0)
+                    ragEngine.saveBase(newBase)
+                    val chunkCount = ragEngine.loadAndChunkBase(id, destFile)
+                    if (chunkCount > 0) {
+                        Toast.makeText(context, "✅ База добавлена: $chunkCount чанков", Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(context, "⚠️ Файл прочитан, но чанков не создано", Toast.LENGTH_LONG).show()
+                    }
+                    refreshTrigger++
+                } catch (e: Exception) {
+                    Toast.makeText(context, "❌ Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
                 }
-                val newBase = KnowledgeBase(id, fileName, fileName, true, 0)
-                ragEngine.saveBase(newBase)
-                ragEngine.loadAndChunkBase(id, destFile)
-                refreshTrigger++ // Обновляем UI
             }
         }
     }
 
-    // Лаунчер для ОБНОВЛЕНИЯ существующей базы знаний
     val updateKbFilePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null && baseToUpdateId != null) {
             val id = baseToUpdateId!!
             scope.launch {
-                val destFile = File(context.filesDir, "rag_$id")
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    destFile.outputStream().use { output -> input.copyTo(output) }
+                try {
+                    val destFile = File(context.filesDir, "rag_$id")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        destFile.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    val chunkCount = ragEngine.loadAndChunkBase(id, destFile)
+                    Toast.makeText(context, "✅ База обновлена: $chunkCount чанков", Toast.LENGTH_LONG).show()
+                    refreshTrigger++
+                } catch (e: Exception) {
+                    Toast.makeText(context, "❌ Ошибка обновления: ${e.message}", Toast.LENGTH_LONG).show()
                 }
-                // Перечитываем и перестраиваем чанки для этой базы
-                ragEngine.loadAndChunkBase(id, destFile)
-                refreshTrigger++ // Обновляем UI
             }
-            baseToUpdateId = null // Сбрасываем ID после обновления
+            baseToUpdateId = null
         }
     }
 
@@ -154,7 +170,7 @@ fun IskrinkaChatScreen() {
                 actions = {
                     val activeBases = ragEngine.getAllBases().filter { it.isActive }
                     IconButton(onClick = { 
-                        refreshTrigger++ // Гарантируем свежий список при открытии
+                        refreshTrigger++
                         showKbDialog = true 
                     }) {
                         Text(if (activeBases.isNotEmpty()) "📚 (${activeBases.size})" else "📚", style = MaterialTheme.typography.titleLarge)
@@ -181,7 +197,7 @@ fun IskrinkaChatScreen() {
                 items(messages) { message ->
                     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = if (message.isUser) Arrangement.End else Arrangement.Start) {
                         Card(colors = CardDefaults.cardColors(containerColor = if (message.isUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
-                            Text(text = if (message.isUser) message.text else "ИСКрИНка: ${message.text}", modifier = Modifier.padding(8.dp), style = MaterialTheme.typography.bodyLarge)
+                            Text(text = if (message.isUser) message.text else message.text, modifier = Modifier.padding(8.dp), style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                 }
@@ -208,7 +224,6 @@ fun IskrinkaChatScreen() {
                                         if (msg.isUser) "<|im_start|>user\n${msg.text}<|im_end|>" else "<|im_start|>assistant\n${msg.text}<|im_end|>"
                                     }
 
-                                    // --- RAG ИНТЕГРАЦИЯ ---
                                     val activeBases = ragEngine.getAllBases().filter { it.isActive }
                                     val ragContext = if (activeBases.isNotEmpty()) {
                                         val chunks = ragEngine.search(userMessage, activeBases)
@@ -224,14 +239,14 @@ fun IskrinkaChatScreen() {
                                     }
 
                                     val prompt = """
-                                         <|im_start|>system
+                                        <|im_start|>system
                                         $finalSystemPrompt<|im_end|>
                                         $historyPrompt
-                                         <|im_start|>assistant
+                                        <|im_start|>assistant
                                     """.trimIndent()
 
                                     llamaModel?.generateStream(prompt = prompt)?.collect { token ->
-                                        var cleanToken = token.replace(Regex("<\\|im_end\\|>|<\\|im_start\\|>|assistant|user"), "")
+                                        var cleanToken = token.replace("<|im_end|>", "").replace("<|im_start|>", "").replace("assistant", "").replace("user", "").replace("system", "")
                                         if (cleanToken.isNotBlank()) {
                                             withContext(Dispatchers.Main) {
                                                 val currentMsg = messages[aiMessageIndex]
@@ -257,9 +272,8 @@ fun IskrinkaChatScreen() {
         }
     }
 
-    // --- ДИАЛОГ НАСТРОЕК ---
     if (showSettingsDialog) {
-        AlertDialog(onDismissRequest = { showSettingsDialog = false }, title = { Text("Настройки ИСКрИНки") }, text = {
+        AlertDialog(onDismissRequest = { showSettingsDialog = false }, title = { Text("Настройки ИСКрИнки") }, text = {
             Column {
                 Text("Системный промпт (Роль):")
                 OutlinedTextField(value = systemPromptInput, onValueChange = { systemPromptInput = it }, minLines = 3, maxLines = 5)
@@ -310,7 +324,6 @@ fun IskrinkaChatScreen() {
         }, dismissButton = { TextButton(onClick = { showSettingsDialog = false }) { Text("Отмена") } })
     }
 
-    // --- ДИАЛОГ УПРАВЛЕНИЯ БАЗАМИ ЗНАНИЙ ---
     if (showKbDialog) {
         val bases by produceState(initialValue = emptyList<KnowledgeBase>(), showKbDialog, refreshTrigger) { 
             value = ragEngine.getAllBases() 
@@ -326,23 +339,21 @@ fun IskrinkaChatScreen() {
                         Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = base.isActive, onCheckedChange = { 
                                 ragEngine.toggleBaseActive(base.id, it)
-                                refreshTrigger++ // Обновляем UI
+                                refreshTrigger++
                             })
                             Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                                Text(base.name, style = MaterialTheme.typography.bodyMedium)
+                                Text(base.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
                                 Text(if (base.isActive) "🟢 Активна (${base.chunkCount} чанков)" else "⚪ Отключена", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            // Кнопка ОБНОВЛЕНИЯ
                             IconButton(onClick = {
                                 baseToUpdateId = base.id
                                 updateKbFilePickerLauncher.launch("*/*")
                             }) { 
-                                Icon(Icons.Default.Refresh, contentDescription = "Обновить файл") 
+                                Icon(Icons.Default.Refresh, contentDescription = "Обновить") 
                             }
-                            // Кнопка УДАЛЕНИЯ
                             IconButton(onClick = { 
                                 ragEngine.deleteBase(base.id)
-                                refreshTrigger++ // Обновляем UI
+                                refreshTrigger++
                             }) { 
                                 Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = MaterialTheme.colorScheme.error) 
                             }
