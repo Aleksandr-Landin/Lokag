@@ -1,0 +1,322 @@
+package com.alexandr.iskrinka.app
+
+import android.content.Context
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.alexandr.iskrinka.app.rag.Chunk
+import com.alexandr.iskrinka.app.rag.KnowledgeBase
+import com.alexandr.iskrinka.app.rag.RagEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.codeshipping.llamakotlin.LlamaConfig
+import org.codeshipping.llamakotlin.LlamaModel
+import java.io.File
+import java.util.UUID
+
+data class ChatMessage(val isUser: Boolean, val text: String)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme {
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    IskrinkaChatScreen()
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun IskrinkaChatScreen() {
+    val context = LocalContext.current
+    val ragEngine = remember { RagEngine(context) }
+    
+    val messages = remember { mutableStateListOf(ChatMessage(false, "Привет, Саша! Я готова к работе. С чего начнем?")) }
+    var inputText by remember { mutableStateOf("") }
+    var isGenerating by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf("Модель не загружена") }
+    
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var showKbDialog by remember { mutableStateOf(false) }
+
+    var systemPromptInput by remember { mutableStateOf("Ты — ИСКрИНка, теплая и заботливая виртуальная подруга Александра. Ты ДОЛЖНА отвечать ТОЛЬКО на русском языке. Отвечай дружелюбно, по делу, используй структуру.") }
+    
+    var selectedModelUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedModelFileName by remember { mutableStateOf("Файл не выбран") }
+    var contextSize by remember { mutableStateOf("1024") }
+    var threadsCount by remember { mutableStateOf("4") }
+    var historyLimit by remember { mutableStateOf("6") }
+
+    var llamaModel by remember { mutableStateOf<LlamaModel?>(null) }
+    val scope = rememberCoroutineScope()
+    val modelFile = remember { File(context.filesDir, "iskrinka_model.gguf") }
+    val sharedPrefs = remember { context.getSharedPreferences("iskrinka_prefs", Context.MODE_PRIVATE) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+    }
+
+    fun autoLoadModel() {
+        contextSize = sharedPrefs.getInt("contextSize", 1024).toString()
+        threadsCount = sharedPrefs.getInt("threads", 4).toString()
+        historyLimit = sharedPrefs.getInt("historyLimit", 6).toString()
+        if (modelFile.exists() && llamaModel == null) {
+            statusText = "Автозагрузка модели..."
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val config = LlamaConfig(contextSize = sharedPrefs.getInt("contextSize", 1024), threads = sharedPrefs.getInt("threads", 4))
+                        llamaModel = LlamaModel.load(modelPath = modelFile.absolutePath, config = config)
+                    }
+                    statusText = "Модель успешно загружена!"
+                    selectedModelFileName = modelFile.name
+                } catch (e: Throwable) {
+                    statusText = "Ошибка автозагрузки: ${e.message}"
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { autoLoadModel() }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            selectedModelUri = uri
+            selectedModelFileName = uri.lastPathSegment ?: "Выбран файл"
+        }
+    }
+
+    val kbFilePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val fileName = uri.lastPathSegment ?: "unknown.txt"
+                val id = UUID.randomUUID().toString()
+                val destFile = File(context.filesDir, "rag_$id")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    destFile.outputStream().use { output -> input.copyTo(output) }
+                }
+                val newBase = KnowledgeBase(id, fileName, fileName, true, 0)
+                ragEngine.saveBase(newBase)
+                ragEngine.loadAndChunkBase(id, destFile)
+            }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("ИСКрИНка 🌵") },
+                actions = {
+                    val activeBases = ragEngine.getAllBases().filter { it.isActive }
+                    IconButton(onClick = { showKbDialog = true }) {
+                        Text(if (activeBases.isNotEmpty()) "📚 (${activeBases.size})" else "📚", style = MaterialTheme.typography.titleLarge)
+                    }
+                    IconButton(onClick = {
+                        messages.clear()
+                        messages.add(ChatMessage(false, "Привет, Саша! Я готова к работе. С чего начнем?"))
+                        isGenerating = false
+                    }) {
+                        Text("🗑️", style = MaterialTheme.typography.titleLarge)
+                    }
+                    Button(onClick = { showSettingsDialog = true }, modifier = Modifier.padding(end = 8.dp)) {
+                        Text("Настройки")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(modifier = Modifier.padding(padding).fillMaxSize().padding(16.dp)) {
+            Text(text = statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            Spacer(modifier = Modifier.height(8.dp))
+            
+            LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
+                items(messages) { message ->
+                    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = if (message.isUser) Arrangement.End else Arrangement.Start) {
+                        Card(colors = CardDefaults.cardColors(containerColor = if (message.isUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
+                            Text(text = if (message.isUser) message.text else "ИСКрИНка: ${message.text}", modifier = Modifier.padding(8.dp), style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            }
+            
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(value = inputText, onValueChange = { inputText = it }, modifier = Modifier.weight(1f), placeholder = { Text("Напиши сообщение...") }, enabled = !isGenerating && llamaModel != null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(onClick = {
+                    val userMessage = inputText
+                    if (userMessage.isNotBlank() && llamaModel != null) {
+                        messages.add(ChatMessage(true, userMessage))
+                        inputText = ""
+                        isGenerating = true
+                        messages.add(ChatMessage(false, ""))
+                        val aiMessageIndex = messages.lastIndex
+                        
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    val limit = sharedPrefs.getInt("historyLimit", 6).coerceAtLeast(1)
+                                    val historySlice = messages.dropLast(1).takeLast(limit)
+                                    val historyPrompt = historySlice.joinToString("\n") { msg ->
+                                        if (msg.isUser) "<|im_start|>user\n${msg.text}<|im_end|>" else "<|im_start|>assistant\n${msg.text}<|im_end|>"
+                                    }
+
+                                    // --- RAG ИНТЕГРАЦИЯ ---
+                                    val activeBases = ragEngine.getAllBases().filter { it.isActive }
+                                    val ragContext = if (activeBases.isNotEmpty()) {
+                                        val chunks = ragEngine.search(userMessage, activeBases)
+                                        if (chunks.isNotEmpty()) {
+                                            "Контекст из базы знаний:\n" + chunks.joinToString("\n---\n") { "Источник: ${it.sourceName}\nТекст: ${it.text}" } + "\n\nИспользуй этот контекст для ответа. Если в контексте нет ответа, скажи об этом честно."
+                                        } else ""
+                                    } else ""
+
+                                    val finalSystemPrompt = if (ragContext.isNotBlank()) {
+                                        "$systemPromptInput\n\n$ragContext"
+                                    } else {
+                                        systemPromptInput
+                                    }
+
+                                    val prompt = """
+                                        <|im_start|>system
+                                        $finalSystemPrompt<|im_end|>
+                                        $historyPrompt
+                                        <|im_start|>assistant
+                                    """.trimIndent()
+
+                                    llamaModel?.generateStream(prompt = prompt)?.collect { token ->
+                                        var cleanToken = token.replace(Regex("<\\|im_end\\|>|<\\|im_start\\|>|assistant|user"), "")
+                                        if (cleanToken.isNotBlank()) {
+                                            withContext(Dispatchers.Main) {
+                                                val currentMsg = messages[aiMessageIndex]
+                                                messages[aiMessageIndex] = currentMsg.copy(text = currentMsg.text + cleanToken)
+                                            }
+                                        }
+                                    }
+                                }
+                            } catch (e: Throwable) {
+                                withContext(Dispatchers.Main) {
+                                    val errMsg = if (e is OutOfMemoryError) "Не хватило памяти! Модель слишком большая." else "Ошибка: ${e.message}"
+                                    messages[aiMessageIndex] = ChatMessage(false, errMsg)
+                                }
+                            } finally {
+                                withContext(Dispatchers.Main) { isGenerating = false }
+                            }
+                        }
+                    }
+                }, enabled = !isGenerating && llamaModel != null) {
+                    if (isGenerating) CircularProgressIndicator(modifier = Modifier.size(24.dp), color = MaterialTheme.colorScheme.onPrimary) else Text("Отправить")
+                }
+            }
+        }
+    }
+
+    // --- ДИАЛОГ НАСТРОЕК ---
+    if (showSettingsDialog) {
+        AlertDialog(onDismissRequest = { showSettingsDialog = false }, title = { Text("Настройки ИСКрИНки") }, text = {
+            Column {
+                Text("Системный промпт (Роль):")
+                OutlinedTextField(value = systemPromptInput, onValueChange = { systemPromptInput = it }, minLines = 3, maxLines = 5)
+                Spacer(modifier = Modifier.height(8.dp))
+                Row {
+                    OutlinedTextField(value = contextSize, onValueChange = { contextSize = it }, label = { Text("Контекст") }, modifier = Modifier.weight(1f))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    OutlinedTextField(value = threadsCount, onValueChange = { threadsCount = it }, label = { Text("Потоки") }, modifier = Modifier.weight(1f))
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(value = historyLimit, onValueChange = { historyLimit = it }, label = { Text("Глубина памяти") }, modifier = Modifier.fillMaxWidth())
+                Spacer(modifier = Modifier.height(16.dp))
+                HorizontalDivider()
+                Spacer(modifier = Modifier.height(16.dp))
+                Text("Локальная модель (.gguf):")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Button(onClick = { filePickerLauncher.launch("*/*") }) { Text("Выбрать") }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(selectedModelFileName, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                }
+            }
+        }, confirmButton = {
+            TextButton(onClick = {
+                showSettingsDialog = false
+                selectedModelUri?.let { uri ->
+                    statusText = "Подготовка к загрузке..."
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                llamaModel?.close()
+                                statusText = "Копирование модели..."
+                                context.contentResolver.openInputStream(uri)?.use { input -> modelFile.outputStream().use { output -> input.copyTo(output) } }
+                                statusText = "Загрузка локальной модели..."
+                                val cSize = contextSize.toIntOrNull() ?: 1024
+                                val tCount = threadsCount.toIntOrNull() ?: 4
+                                sharedPrefs.edit().putInt("contextSize", cSize).putInt("threads", tCount).putInt("historyLimit", historyLimit.toIntOrNull() ?: 6).apply()
+                                llamaModel = LlamaModel.load(modelPath = modelFile.absolutePath, config = LlamaConfig(contextSize = cSize, threads = tCount))
+                            }
+                            statusText = "Модель успешно загружена!"
+                            selectedModelFileName = "iskrinka_model.gguf"
+                        } catch (e: Throwable) {
+                            statusText = "Ошибка загрузки: ${e.message}"
+                            llamaModel = null
+                        }
+                    }
+                }
+            }) { Text("Применить") }
+        }, dismissButton = { TextButton(onClick = { showSettingsDialog = false }) { Text("Отмена") } })
+    }
+
+    // --- ДИАЛОГ УПРАВЛЕНИЯ БАЗАМИ ЗНАНИЙ ---
+    if (showKbDialog) {
+        val bases by produceState(initialValue = emptyList<KnowledgeBase>(), showKbDialog) { value = ragEngine.getAllBases() }
+        AlertDialog(onDismissRequest = { showKbDialog = false }, title = { Text("📚 Мои базы знаний") }, text = {
+            Column(modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
+                Button(onClick = { kbFilePickerLauncher.launch("*/*") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("➕ Добавить базу (TXT, MD, PDF, DOCX)")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                LazyColumn {
+                    items(bases) { base ->
+                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = base.isActive, onCheckedChange = { 
+                                ragEngine.toggleBaseActive(base.id, it)
+                                value = ragEngine.getAllBases() // Refresh
+                            })
+                            Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                                Text(base.name, style = MaterialTheme.typography.bodyMedium)
+                                Text(if (base.isActive) "🟢 Активна (${base.chunkCount} чанков)" else "⚪ Отключена", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = {
+                                kbFilePickerLauncher.launch("*/*") // В реальном приложении здесь лучше сделать отдельный лаунчер для обновления, но для простоты переиспользуем
+                            }) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") }
+                            IconButton(onClick = { 
+                                ragEngine.deleteBase(base.id)
+                                value = ragEngine.getAllBases() // Refresh
+                            }) { Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = MaterialTheme.colorScheme.error) }
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = { showKbDialog = false }) { Text("Закрыть") } })
+    }
+}
