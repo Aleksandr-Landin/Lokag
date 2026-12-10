@@ -6,12 +6,12 @@ plugins {
 
 android {
     namespace = "com.alexandr.iskrinka.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.alexandr.iskrinka.app"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 3
         versionName = "1.2.0-RAG"
     }
@@ -40,7 +40,7 @@ android {
 
 dependencies {
     // --- БАЗА COMPOSE ---
-    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
@@ -54,7 +54,6 @@ dependencies {
     implementation("org.codeshipping:llama-kotlin-android:0.1.7")
 
     // --- RAG ---
-    // ✅ ИСПРАВЛЕНО: версии 3.0.0 не существует, рабочая — 2.0.27.0
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
