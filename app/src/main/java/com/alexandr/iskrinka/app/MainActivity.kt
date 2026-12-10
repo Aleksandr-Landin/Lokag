@@ -60,6 +60,8 @@ fun IskrinkaChatScreen() {
     
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showKbDialog by remember { mutableStateOf(false) }
+    var refreshTrigger by remember { mutableStateOf(0) } // Для принудительного обновления списка баз
+    var baseToUpdateId by remember { mutableStateOf<String?>(null) }
 
     var systemPromptInput by remember { mutableStateOf("Ты — ИСКрИНка, теплая и заботливая виртуальная подруга Александра. Ты ДОЛЖНА отвечать ТОЛЬКО на русском языке. Отвечай дружелюбно, по делу, используй структуру.") }
     
@@ -102,6 +104,7 @@ fun IskrinkaChatScreen() {
 
     LaunchedEffect(Unit) { autoLoadModel() }
 
+    // Лаунчер для выбора модели LLM
     val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             selectedModelUri = uri
@@ -109,7 +112,8 @@ fun IskrinkaChatScreen() {
         }
     }
 
-    val kbFilePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+    // Лаунчер для ДОБАВЛЕНИЯ новой базы знаний
+    val addKbFilePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
                 val fileName = uri.lastPathSegment ?: "unknown.txt"
@@ -121,7 +125,25 @@ fun IskrinkaChatScreen() {
                 val newBase = KnowledgeBase(id, fileName, fileName, true, 0)
                 ragEngine.saveBase(newBase)
                 ragEngine.loadAndChunkBase(id, destFile)
+                refreshTrigger++ // Обновляем UI
             }
+        }
+    }
+
+    // Лаунчер для ОБНОВЛЕНИЯ существующей базы знаний
+    val updateKbFilePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null && baseToUpdateId != null) {
+            val id = baseToUpdateId!!
+            scope.launch {
+                val destFile = File(context.filesDir, "rag_$id")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    destFile.outputStream().use { output -> input.copyTo(output) }
+                }
+                // Перечитываем и перестраиваем чанки для этой базы
+                ragEngine.loadAndChunkBase(id, destFile)
+                refreshTrigger++ // Обновляем UI
+            }
+            baseToUpdateId = null // Сбрасываем ID после обновления
         }
     }
 
@@ -131,7 +153,10 @@ fun IskrinkaChatScreen() {
                 title = { Text("ИСКрИНка 🌵") },
                 actions = {
                     val activeBases = ragEngine.getAllBases().filter { it.isActive }
-                    IconButton(onClick = { showKbDialog = true }) {
+                    IconButton(onClick = { 
+                        refreshTrigger++ // Гарантируем свежий список при открытии
+                        showKbDialog = true 
+                    }) {
                         Text(if (activeBases.isNotEmpty()) "📚 (${activeBases.size})" else "📚", style = MaterialTheme.typography.titleLarge)
                     }
                     IconButton(onClick = {
@@ -199,10 +224,10 @@ fun IskrinkaChatScreen() {
                                     }
 
                                     val prompt = """
-                                        <|im_start|>system
+                                         <|im_start|>system
                                         $finalSystemPrompt<|im_end|>
                                         $historyPrompt
-                                        <|im_start|>assistant
+                                         <|im_start|>assistant
                                     """.trimIndent()
 
                                     llamaModel?.generateStream(prompt = prompt)?.collect { token ->
@@ -287,10 +312,12 @@ fun IskrinkaChatScreen() {
 
     // --- ДИАЛОГ УПРАВЛЕНИЯ БАЗАМИ ЗНАНИЙ ---
     if (showKbDialog) {
-        val bases by produceState(initialValue = emptyList<KnowledgeBase>(), showKbDialog) { value = ragEngine.getAllBases() }
+        val bases by produceState(initialValue = emptyList<KnowledgeBase>(), showKbDialog, refreshTrigger) { 
+            value = ragEngine.getAllBases() 
+        }
         AlertDialog(onDismissRequest = { showKbDialog = false }, title = { Text("📚 Мои базы знаний") }, text = {
             Column(modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
-                Button(onClick = { kbFilePickerLauncher.launch("*/*") }, modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = { addKbFilePickerLauncher.launch("*/*") }, modifier = Modifier.fillMaxWidth()) {
                     Text("➕ Добавить базу (TXT, MD, PDF, DOCX)")
                 }
                 Spacer(modifier = Modifier.height(8.dp))
@@ -299,19 +326,26 @@ fun IskrinkaChatScreen() {
                         Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = base.isActive, onCheckedChange = { 
                                 ragEngine.toggleBaseActive(base.id, it)
-                                value = ragEngine.getAllBases() // Refresh
+                                refreshTrigger++ // Обновляем UI
                             })
                             Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
                                 Text(base.name, style = MaterialTheme.typography.bodyMedium)
                                 Text(if (base.isActive) "🟢 Активна (${base.chunkCount} чанков)" else "⚪ Отключена", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            // Кнопка ОБНОВЛЕНИЯ
                             IconButton(onClick = {
-                                kbFilePickerLauncher.launch("*/*") // В реальном приложении здесь лучше сделать отдельный лаунчер для обновления, но для простоты переиспользуем
-                            }) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") }
+                                baseToUpdateId = base.id
+                                updateKbFilePickerLauncher.launch("*/*")
+                            }) { 
+                                Icon(Icons.Default.Refresh, contentDescription = "Обновить файл") 
+                            }
+                            // Кнопка УДАЛЕНИЯ
                             IconButton(onClick = { 
                                 ragEngine.deleteBase(base.id)
-                                value = ragEngine.getAllBases() // Refresh
-                            }) { Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = MaterialTheme.colorScheme.error) }
+                                refreshTrigger++ // Обновляем UI
+                            }) { 
+                                Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = MaterialTheme.colorScheme.error) 
+                            }
                         }
                         HorizontalDivider()
                     }
