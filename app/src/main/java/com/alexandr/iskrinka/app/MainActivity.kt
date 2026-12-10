@@ -8,7 +8,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -54,19 +53,19 @@ class MainActivity : ComponentActivity() {
 fun IskrinkaChatScreen() {
     val context = LocalContext.current
     val ragEngine = remember { RagEngine(context) }
-    
+
     val messages = remember { mutableStateListOf(ChatMessage(false, "Привет, Саша! Я готова к работе. С чего начнем?")) }
     var inputText by remember { mutableStateOf("") }
     var isGenerating by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Модель не загружена") }
-    
+
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showKbDialog by remember { mutableStateOf(false) }
     var refreshTrigger by remember { mutableStateOf(0) }
     var baseToUpdateId by remember { mutableStateOf<String?>(null) }
 
     var systemPromptInput by remember { mutableStateOf("Ты — ИСКрИНка, теплая и заботливая виртуальная подруга Александра. Ты ДОЛЖНА отвечать ТОЛЬКО на русском языке. Отвечай дружелюбно, по делу, используй структуру.") }
-    
+
     var selectedModelUri by remember { mutableStateOf<Uri?>(null) }
     var selectedModelFileName by remember { mutableStateOf("Файл не выбран") }
     var contextSize by remember { mutableStateOf("1024") }
@@ -119,7 +118,8 @@ fun IskrinkaChatScreen() {
                 try {
                     val fileName = DocumentFile.fromSingleUri(context, uri)?.name ?: uri.lastPathSegment ?: "unknown.txt"
                     val id = UUID.randomUUID().toString()
-                    val destFile = File(context.filesDir, "rag_$id")
+                    val ext = fileName.substringAfterLast('.', "txt").lowercase()
+                    val destFile = File(context.filesDir, "rag_$id.$ext")
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         destFile.outputStream().use { output -> input.copyTo(output) }
                     }
@@ -148,7 +148,8 @@ fun IskrinkaChatScreen() {
             val id = baseToUpdateId!!
             scope.launch {
                 try {
-                    val destFile = File(context.filesDir, "rag_$id")
+                    val destFile = context.filesDir.listFiles()?.firstOrNull { it.name == "rag_$id" || it.name.startsWith("rag_$id.") }
+                        ?: File(context.filesDir, "rag_$id.txt")
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         destFile.outputStream().use { output -> input.copyTo(output) }
                     }
@@ -169,9 +170,9 @@ fun IskrinkaChatScreen() {
                 title = { Text("ИСКрИНка 🌵") },
                 actions = {
                     val activeBases = ragEngine.getAllBases().filter { it.isActive }
-                    IconButton(onClick = { 
+                    IconButton(onClick = {
                         refreshTrigger++
-                        showKbDialog = true 
+                        showKbDialog = true
                     }) {
                         Text(if (activeBases.isNotEmpty()) "📚 (${activeBases.size})" else "📚", style = MaterialTheme.typography.titleLarge)
                     }
@@ -192,7 +193,7 @@ fun IskrinkaChatScreen() {
         Column(modifier = Modifier.padding(padding).fillMaxSize().padding(16.dp)) {
             Text(text = statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             Spacer(modifier = Modifier.height(8.dp))
-            
+
             LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
                 items(messages) { message ->
                     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = if (message.isUser) Arrangement.End else Arrangement.Start) {
@@ -202,7 +203,7 @@ fun IskrinkaChatScreen() {
                     }
                 }
             }
-            
+
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(value = inputText, onValueChange = { inputText = it }, modifier = Modifier.weight(1f), placeholder = { Text("Напиши сообщение...") }, enabled = !isGenerating && llamaModel != null)
                 Spacer(modifier = Modifier.width(8.dp))
@@ -214,7 +215,7 @@ fun IskrinkaChatScreen() {
                         isGenerating = true
                         messages.add(ChatMessage(false, ""))
                         val aiMessageIndex = messages.lastIndex
-                        
+
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
@@ -228,7 +229,7 @@ fun IskrinkaChatScreen() {
                                     val ragContext = if (activeBases.isNotEmpty()) {
                                         val chunks = ragEngine.search(userMessage, activeBases)
                                         if (chunks.isNotEmpty()) {
-                                            "Контекст из базы знаний:\n" + chunks.joinToString("\n---\n") { "Источник: ${it.sourceName}\nТекст: ${it.text}" } + "\n\nИспользуй этот контекст для ответа. Если в контексте нет ответа, скажи об этом честно."
+                                            "Контекст из базы знаний:\n" + chunks.joinToString("\n---\n") { "Источник: ${it.sourceName}\nТекст: ${it.text.take(700)}" } + "\n\nИспользуй этот контекст для ответа. Если в контексте нет ответа, скажи об этом честно."
                                         } else ""
                                     } else ""
 
@@ -325,8 +326,8 @@ fun IskrinkaChatScreen() {
     }
 
     if (showKbDialog) {
-        val bases by produceState(initialValue = emptyList<KnowledgeBase>(), showKbDialog, refreshTrigger) { 
-            value = ragEngine.getAllBases() 
+        val bases by produceState(initialValue = emptyList<KnowledgeBase>(), showKbDialog, refreshTrigger) {
+            value = ragEngine.getAllBases()
         }
         AlertDialog(onDismissRequest = { showKbDialog = false }, title = { Text("📚 Мои базы знаний") }, text = {
             Column(modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
@@ -337,7 +338,7 @@ fun IskrinkaChatScreen() {
                 LazyColumn {
                     items(bases) { base ->
                         Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = base.isActive, onCheckedChange = { 
+                            Checkbox(checked = base.isActive, onCheckedChange = {
                                 ragEngine.toggleBaseActive(base.id, it)
                                 refreshTrigger++
                             })
@@ -348,14 +349,14 @@ fun IskrinkaChatScreen() {
                             IconButton(onClick = {
                                 baseToUpdateId = base.id
                                 updateKbFilePickerLauncher.launch("*/*")
-                            }) { 
-                                Icon(Icons.Default.Refresh, contentDescription = "Обновить") 
+                            }) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Обновить")
                             }
-                            IconButton(onClick = { 
+                            IconButton(onClick = {
                                 ragEngine.deleteBase(base.id)
                                 refreshTrigger++
-                            }) { 
-                                Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = MaterialTheme.colorScheme.error) 
+                            }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = MaterialTheme.colorScheme.error)
                             }
                         }
                         HorizontalDivider()
