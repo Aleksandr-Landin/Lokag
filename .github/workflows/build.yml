@@ -30,21 +30,12 @@ jobs:
       - name: Создание local.properties
         run: echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-      - name: Сборка APK (Release)
-        run: gradle assembleRelease
-
-      # 🔍 ДИАГНОСТИКА: покажем, где реально лежит APK
-      - name: Поиск APK файла
-        if: always()
-        run: |
-          echo "=== Ищем все APK в проекте ==="
-          find app/build -name "*.apk" 2>/dev/null || echo "APK не найдены!"
-          echo "=== Структура outputs ==="
-          ls -la app/build/outputs/ 2>/dev/null || echo "Папка outputs отсутствует"
+      - name: Сборка APK (Debug, с автоподписью)
+        run: gradle assembleDebug
 
       - name: Загрузка APK
         uses: actions/upload-artifact@v4
         with:
           name: Iskrinka-RAG-App
-          path: app/build/outputs/apk/**/*.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
