@@ -42,6 +42,28 @@ class RagEngine(private val context: Context) {
         }
     }
 
+    // Ищем файл базы: новый формат "rag_<id>.<ext>" и старый "rag_<id>" (без расширения)
+    private fun findBaseFile(id: String): File? =
+        context.filesDir.listFiles()?.firstOrNull { it.name == "rag_$id" || it.name.startsWith("rag_$id.") }
+
+    // Формат определяется сначала по расширению, а если его нет — по сигнатуре содержимого
+    private fun detectFormat(file: File): String {
+        val ext = file.extension.lowercase()
+        if (ext in setOf("txt", "md", "pdf", "docx")) return ext
+        return try {
+            val header = ByteArray(4)
+            file.inputStream().use { it.read(header) }
+            when {
+                header[0] == '%'.code.toByte() && header[1] == 'P'.code.toByte() &&
+                    header[2] == 'D'.code.toByte() && header[3] == 'F'.code.toByte() -> "pdf"
+                header[0] == 'P'.code.toByte() && header[1] == 'K'.code.toByte() -> "docx"
+                else -> "txt"
+            }
+        } catch (e: Exception) {
+            "txt"
+        }
+    }
+
     // --- УПРАВЛЕНИЕ БАЗАМИ ---
     fun getBaseIds(): Set<String> = prefs.getStringSet("base_ids", emptySet()) ?: emptySet()
 
@@ -77,22 +99,28 @@ class RagEngine(private val context: Context) {
         editor.putStringSet("base_ids", ids)
         editor.apply()
         chunkCache.remove(id)
-        val file = File(context.filesDir, "rag_$id")
-        if (file.exists()) file.delete()
+        // Удаляем файл с любым расширением (старые безрасширенные тоже)
+        context.filesDir.listFiles()
+            ?.filter { it.name == "rag_$id" || it.name.startsWith("rag_$id.") }
+            ?.forEach { it.delete() }
     }
 
-    // --- ЧТЕНИЕ И ЧАНКИНГ ---
+    // --- ЧТЕНИЕ ---
     suspend fun readFileContent(file: File): String = withContext(Dispatchers.IO) {
+        readFileSync(file)
+    }
+
+    private fun readFileSync(file: File): String {
         if (!file.exists() || file.length() == 0L) {
             Log.e("RagEngine", "File empty or missing: ${file.absolutePath}")
-            return@withContext ""
+            return ""
         }
-        try {
-            when (file.extension.lowercase()) {
+        return try {
+            when (detectFormat(file)) {
                 "txt", "md" -> readTextWithEncoding(file)
                 "pdf" -> readPdf(file)
                 "docx" -> readDocx(file)
-                else -> throw IllegalArgumentException("Неподдерживаемый формат: ${file.extension}")
+                else -> ""
             }
         } catch (e: Exception) {
             Log.e("RagEngine", "Read error: ${e.message}")
@@ -100,30 +128,19 @@ class RagEngine(private val context: Context) {
         }
     }
 
-    // ✅ ИСПРАВЛЕНО: убрана проблемная Charset.forName, упрощена логика
     private fun readTextWithEncoding(file: File): String {
-        // Сначала пробуем UTF-8 (самый частый случай)
         val utf8Text = file.readText(Charsets.UTF_8)
-        
-        // Проверяем, нет ли "кракозябр" — символов, которые появляются при чтении Windows-1251 как UTF-8
-        // Типичные маркеры: последовательности вроде "РђР", "СЃ", "РїСЂ" 
-        val hasMojibake = utf8Text.contains("Р") && utf8Text.contains("С") && 
+        val hasMojibake = utf8Text.contains("Р") && utf8Text.contains("С") &&
             (utf8Text.contains("Рђ") || utf8Text.contains("СЃ") || utf8Text.contains("Рї"))
-        
         if (hasMojibake) {
-            // Пробуем Windows-1251
             return try {
                 val win1251 = Charset.forName("Windows-1251")
-                val reader = InputStreamReader(file.inputStream(), win1251)
-                val result = reader.readText()
-                reader.close()
-                result
+                InputStreamReader(file.inputStream(), win1251).use { it.readText() }
             } catch (e: Exception) {
                 Log.w("RagEngine", "Windows-1251 failed, falling back to UTF-8: ${e.message}")
                 utf8Text
             }
         }
-        
         return utf8Text
     }
 
@@ -137,25 +154,25 @@ class RagEngine(private val context: Context) {
     }
 
     private fun readDocx(file: File): String {
-        val zipInputStream = ZipInputStream(file.inputStream())
-        val stringBuilder = StringBuilder()
-        var entry = zipInputStream.nextEntry
-        while (entry != null) {
-            if (entry.name == "word/document.xml") {
-                val xmlContent = zipInputStream.reader().readText()
-                val textOnly = xmlContent.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
-                stringBuilder.append(textOnly).append("\n")
-                break
+        ZipInputStream(file.inputStream()).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                if (entry.name == "word/document.xml") {
+                    val xmlContent = zip.reader().readText()
+                    return xmlContent
+                        .replace(Regex("<[^>]+>"), " ")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                }
+                entry = zip.nextEntry
             }
-            entry = zipInputStream.nextEntry
         }
-        zipInputStream.close()
-        return stringBuilder.toString()
+        return ""
     }
 
     suspend fun loadAndChunkBase(id: String, file: File): Int = withContext(Dispatchers.IO) {
         try {
-            val text = readFileContent(file)
+            val text = readFileSync(file)
             Log.d("RagEngine", "Read ${text.length} chars from ${file.name}")
             if (text.isBlank()) {
                 Log.e("RagEngine", "Empty text after read")
@@ -177,22 +194,31 @@ class RagEngine(private val context: Context) {
         }
     }
 
+    // Регулярки восстановлены (\\s, \\d), заголовки корректно извлекаются через findAll
     fun chunkText(text: String, sourceName: String): List<Chunk> {
         val chunks = mutableListOf<Chunk>()
         val headerRegex = Regex("(?m)^(#{1,3}\\s.+|Глава\\s+\\d+.*)$")
-        val parts = text.split(headerRegex)
-        var currentHeader = "Общий раздел"
-        var hasHeaders = false
+        val sections: List<Pair<String, String>>
 
-        for (part in parts) {
-            if (headerRegex.matches(part.trim())) {
-                hasHeaders = true
-                break
+        if (headerRegex.containsMatchIn(text)) {
+            val result = mutableListOf<Pair<String, String>>()
+            var prevEnd = 0
+            var prevHeader = "Общий раздел"
+            for (m in headerRegex.findAll(text)) {
+                val content = text.substring(prevEnd, m.range.first)
+                if (content.isNotBlank()) result.add(prevHeader to content)
+                prevHeader = m.value.trim().removePrefix("#").trim()
+                prevEnd = m.range.last + 1
             }
+            val tail = text.substring(prevEnd)
+            if (tail.isNotBlank()) result.add(prevHeader to tail)
+            sections = result
+        } else {
+            sections = listOf("Общий раздел" to text)
         }
 
-        if (!hasHeaders) {
-            val paragraphs = text.split("\n\n", "\n").filter { it.isNotBlank() }
+        for ((header, content) in sections) {
+            val paragraphs = content.split("\n\n", "\n").filter { it.isNotBlank() }
             for (para in paragraphs) {
                 val cleanPara = para.replace(Regex("\\s+"), " ").trim()
                 if (cleanPara.length < 50) continue
@@ -204,50 +230,16 @@ class RagEngine(private val context: Context) {
                     for (sentence in sentences) {
                         val sWords = sentence.split(Regex("\\s+")).size
                         if (currentWords + sWords > 500 && currentWords > 0) {
-                            chunks.add(Chunk(currentChunk.toString().trim(), "$sourceName: $currentHeader"))
+                            chunks.add(Chunk(currentChunk.toString().trim(), "$sourceName: $header"))
                             currentChunk = StringBuilder()
                             currentWords = 0
                         }
                         currentChunk.append(sentence).append(" ")
                         currentWords += sWords
                     }
-                    if (currentChunk.isNotEmpty()) chunks.add(Chunk(currentChunk.toString().trim(), "$sourceName: $currentHeader"))
+                    if (currentChunk.isNotEmpty()) chunks.add(Chunk(currentChunk.toString().trim(), "$sourceName: $header"))
                 } else {
-                    chunks.add(Chunk(cleanPara, "$sourceName: $currentHeader"))
-                }
-            }
-            return chunks
-        }
-
-        for (part in parts) {
-            val trimmed = part.trim()
-            if (trimmed.isBlank()) continue
-            if (headerRegex.matches(trimmed)) {
-                currentHeader = trimmed
-                continue
-            }
-            val paragraphs = trimmed.split("\n\n").filter { it.isNotBlank() }
-            for (para in paragraphs) {
-                val cleanPara = para.replace(Regex("\\s+"), " ").trim()
-                if (cleanPara.length < 50) continue
-                val words = cleanPara.split(Regex("\\s+"))
-                if (words.size > 500) {
-                    val sentences = cleanPara.split(Regex("(?<=[.!?])\\s+"))
-                    var currentChunk = StringBuilder()
-                    var currentWords = 0
-                    for (sentence in sentences) {
-                        val sWords = sentence.split(Regex("\\s+")).size
-                        if (currentWords + sWords > 500 && currentWords > 0) {
-                            chunks.add(Chunk(currentChunk.toString().trim(), "$sourceName: $currentHeader"))
-                            currentChunk = StringBuilder()
-                            currentWords = 0
-                        }
-                        currentChunk.append(sentence).append(" ")
-                        currentWords += sWords
-                    }
-                    if (currentChunk.isNotEmpty()) chunks.add(Chunk(currentChunk.toString().trim(), "$sourceName: $currentHeader"))
-                } else {
-                    chunks.add(Chunk(cleanPara, "$sourceName: $currentHeader"))
+                    chunks.add(Chunk(cleanPara, "$sourceName: $header"))
                 }
             }
         }
@@ -255,6 +247,7 @@ class RagEngine(private val context: Context) {
     }
 
     // --- ПОИСК ---
+    // Если кэш пуст (приложение перезапустили) — подтягиваем чанки с диска
     fun search(query: String, activeBases: List<KnowledgeBase>): List<Chunk> {
         if (activeBases.isEmpty() || query.isBlank()) return emptyList()
         val keywords = extractKeywords(query)
@@ -262,7 +255,9 @@ class RagEngine(private val context: Context) {
 
         val scoredChunks = mutableListOf<Pair<Chunk, Int>>()
         for (base in activeBases) {
-            val chunks = chunkCache[base.id] ?: continue
+            val chunks = chunkCache[base.id]
+                ?: loadChunksFromDisk(base)?.also { chunkCache[base.id] = it }
+                ?: continue
             for (chunk in chunks) {
                 var score = 0
                 val lowerText = chunk.text.lowercase()
@@ -274,6 +269,13 @@ class RagEngine(private val context: Context) {
             }
         }
         return scoredChunks.sortedByDescending { it.second }.take(3).map { it.first }
+    }
+
+    private fun loadChunksFromDisk(base: KnowledgeBase): List<Chunk>? {
+        val file = findBaseFile(base.id) ?: return null
+        val text = readFileSync(file)
+        if (text.isBlank()) return null
+        return chunkText(text, base.name)
     }
 
     private fun extractKeywords(query: String): List<String> {
