@@ -2,12 +2,14 @@ package com.alexandr.iskrinka.app.rag
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.InputStreamReader
 import java.util.zip.ZipInputStream
 
 data class KnowledgeBase(
@@ -26,10 +28,17 @@ data class Chunk(
 class RagEngine(private val context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("rag_prefs", Context.MODE_PRIVATE)
     private val chunkCache = mutableMapOf<String, List<Chunk>>()
+    private var pdfBoxInitialized = false
 
-    init {
-        // Обязательная инициализация ресурсов PDFBox для Android
-        PDFBoxResourceLoader.init(context)
+    private fun ensurePdfBoxReady() {
+        if (!pdfBoxInitialized) {
+            try {
+                PDFBoxResourceLoader.init(context)
+                pdfBoxInitialized = true
+            } catch (e: Exception) {
+                Log.e("RagEngine", "PDFBox init failed: ${e.message}")
+            }
+        }
     }
 
     // --- УПРАВЛЕНИЕ БАЗАМИ ---
@@ -73,15 +82,38 @@ class RagEngine(private val context: Context) {
 
     // --- ЧТЕНИЕ И ЧАНКИНГ ---
     suspend fun readFileContent(file: File): String = withContext(Dispatchers.IO) {
-        when (file.extension.lowercase()) {
-            "txt", "md" -> file.readText()
-            "pdf" -> readPdf(file)
-            "docx" -> readDocx(file)
-            else -> throw IllegalArgumentException("Неподдерживаемый формат: ${file.extension}")
+        if (!file.exists() || file.length() == 0L) {
+            Log.e("RagEngine", "File empty or missing: ${file.absolutePath}")
+            return@withContext ""
+        }
+        try {
+            when (file.extension.lowercase()) {
+                "txt", "md" -> readTextWithEncoding(file)
+                "pdf" -> readPdf(file)
+                "docx" -> readDocx(file)
+                else -> throw IllegalArgumentException("Неподдерживаемый формат: ${file.extension}")
+            }
+        } catch (e: Exception) {
+            Log.e("RagEngine", "Read error: ${e.message}")
+            ""
         }
     }
 
+    private fun readTextWithEncoding(file: File): String {
+        // Пробуем UTF-8, если кракозябры — Windows-1251
+        val utf8Text = file.readText(Charsets.UTF_8)
+        if (utf8Text.any { it.code > 127 && it !in 'А'..'я' && it !in 'а'..'я' && it !in 'Ё'..'ё' }) {
+            return try {
+                InputStreamReader(file.inputStream(), Charsets.forName("Windows-1251")).use { it.readText() }
+            } catch (e: Exception) {
+                utf8Text
+            }
+        }
+        return utf8Text
+    }
+
     private fun readPdf(file: File): String {
+        ensurePdfBoxReady()
         val document = PDDocument.load(file)
         val stripper = PDFTextStripper()
         val text = stripper.getText(document)
@@ -106,12 +138,28 @@ class RagEngine(private val context: Context) {
         return stringBuilder.toString()
     }
 
-    suspend fun loadAndChunkBase(id: String, file: File) {
-        val text = readFileContent(file)
-        val base = getAllBases().find { it.id == id } ?: return
-        val chunks = chunkText(text, base.name)
-        chunkCache[id] = chunks
-        saveBase(base.copy(chunkCount = chunks.size))
+    suspend fun loadAndChunkBase(id: String, file: File): Int = withContext(Dispatchers.IO) {
+        try {
+            val text = readFileContent(file)
+            Log.d("RagEngine", "Read ${text.length} chars from ${file.name}")
+            if (text.isBlank()) {
+                Log.e("RagEngine", "Empty text after read")
+                return@withContext 0
+            }
+            val base = getAllBases().find { it.id == id }
+            if (base == null) {
+                Log.e("RagEngine", "Base not found: $id")
+                return@withContext 0
+            }
+            val chunks = chunkText(text, base.name)
+            Log.d("RagEngine", "Created ${chunks.size} chunks")
+            chunkCache[id] = chunks
+            saveBase(base.copy(chunkCount = chunks.size))
+            chunks.size
+        } catch (e: Exception) {
+            Log.e("RagEngine", "Chunking error: ${e.message}")
+            0
+        }
     }
 
     fun chunkText(text: String, sourceName: String): List<Chunk> {
@@ -119,17 +167,22 @@ class RagEngine(private val context: Context) {
         val headerRegex = Regex("(?m)^(#{1,3}\\s.+|Глава\\s+\\d+.*)$")
         val parts = text.split(headerRegex)
         var currentHeader = "Общий раздел"
+        var hasHeaders = false
 
+        // Сначала проверяем, есть ли вообще заголовки
         for (part in parts) {
-            val trimmed = part.trim()
-            if (trimmed.isBlank()) continue
-            if (headerRegex.matches(trimmed)) {
-                currentHeader = trimmed
-                continue
+            if (headerRegex.matches(part.trim())) {
+                hasHeaders = true
+                break
             }
-            val paragraphs = trimmed.split("\n\n").filter { it.isNotBlank() }
+        }
+
+        if (!hasHeaders) {
+            // Нет заголовков — разбиваем сразу по абзацам
+            val paragraphs = text.split("\n\n", "\n").filter { it.isNotBlank() }
             for (para in paragraphs) {
                 val cleanPara = para.replace(Regex("\\s+"), " ").trim()
+                if (cleanPara.length < 50) continue // Пропускаем очень короткие строки
                 val words = cleanPara.split(Regex("\\s+"))
                 if (words.size > 500) {
                     val sentences = cleanPara.split(Regex("(?<=[.!?])\\s+"))
@@ -147,7 +200,42 @@ class RagEngine(private val context: Context) {
                     }
                     if (currentChunk.isNotEmpty()) chunks.add(Chunk(currentChunk.toString().trim(), "$sourceName: $currentHeader"))
                 } else {
-                    if (cleanPara.isNotEmpty()) chunks.add(Chunk(cleanPara, "$sourceName: $currentHeader"))
+                    chunks.add(Chunk(cleanPara, "$sourceName: $currentHeader"))
+                }
+            }
+            return chunks
+        }
+
+        // Есть заголовки — разбиваем по ним
+        for (part in parts) {
+            val trimmed = part.trim()
+            if (trimmed.isBlank()) continue
+            if (headerRegex.matches(trimmed)) {
+                currentHeader = trimmed
+                continue
+            }
+            val paragraphs = trimmed.split("\n\n").filter { it.isNotBlank() }
+            for (para in paragraphs) {
+                val cleanPara = para.replace(Regex("\\s+"), " ").trim()
+                if (cleanPara.length < 50) continue
+                val words = cleanPara.split(Regex("\\s+"))
+                if (words.size > 500) {
+                    val sentences = cleanPara.split(Regex("(?<=[.!?])\\s+"))
+                    var currentChunk = StringBuilder()
+                    var currentWords = 0
+                    for (sentence in sentences) {
+                        val sWords = sentence.split(Regex("\\s+")).size
+                        if (currentWords + sWords > 500 && currentWords > 0) {
+                            chunks.add(Chunk(currentChunk.toString().trim(), "$sourceName: $currentHeader"))
+                            currentChunk = StringBuilder()
+                            currentWords = 0
+                        }
+                        currentChunk.append(sentence).append(" ")
+                        currentWords += sWords
+                    }
+                    if (currentChunk.isNotEmpty()) chunks.add(Chunk(currentChunk.toString().trim(), "$sourceName: $currentHeader"))
+                } else {
+                    chunks.add(Chunk(cleanPara, "$sourceName: $currentHeader"))
                 }
             }
         }
@@ -177,7 +265,7 @@ class RagEngine(private val context: Context) {
     }
 
     private fun extractKeywords(query: String): List<String> {
-        val stopWords = setOf("и", "в", "во", "не", "что", "он", "на", "я", "с", "со", "как", "а", "то", "все", "она", "так", "его", "но", "да", "ты", "к", "у", "же", "вы", "за", "бы", "по", "только", "ее", "мне", "было", "вот", "от", "меня", "еще", "нет", "о", "из", "ему", "теперь", "когда", "даже", "ну", "вдруг", "ли", "если", "уже", "или", "ни", "быть", "был", "него", "до", "вас", "нибудь", "опять", "уж", "вам", "ведь", "там", "потом", "себя", "ничего", "ей", "может", "они", "тут", "где", "есть", "надо", "ней", "для", "мы", "тебя", "их", "чем", "была", "сам", "чтоб", "без", "будто", "чего", "раз", "тоже", "себе", "под", "будет", "ж", "тогда", "кто", "этот", "того", "потому", "этого", "какой", "совсем", "ним", "здесь", "этом", "один", "почти", "мой", "тем", "чтобы", "нее", "сейчас", "были", "куда", "зачем", "всех", "никогда", "можно", "при", "наконец", "два", "об", "другой", "хоть", "после", "над", "больше", "тот", "через", "эти", "нас", "про", "всего", "них", "какая", "много", "разве", "три", "эту", "моя", "впрочем", "хорошо", "свою", "этой", "перед", "иногда", "лучше", "чуть", "том", "нельзя", "такой", "им", "более", "всегда", "конечно", "всю", "между")
+        val stopWords = setOf("и", "в", "во", "не", "что", "он", "на", "я", "с", "со", "как", "а", "то", "все", "она", "так", "его", "но", "да", "ты", "к", "у", "же", "вы", "за", "бы", "по", "только", "ее", "мне", "было", "вот", "от", "меня", "еще", "нет", "о", "из", "ему", "теперь", "когда", "даже", "ну", "вдруг", "ли", "если", "уже", "или", "ни", "быть", "был", "него", "до", "вас", "нибудь", "опять", "уж", "вам", "ведь", "там", "потом", "себя", "ничего", "ей", "может", "они", "тут", "где", "есть", "надо", "ней", "для", "мы", "тебя", "их", "чем", "была", "сам", "чтоб", "без", "будто", "чего", "раз", "тоже", "себе", "под", "будет", "ж", "тогда", "кто", "этот", "того", "потому", "этого", "какой", "совсем", "ним", "здесь", "этом", "один", "почти", "мой", "тем", "чтобы", "нее", "сейчас", "были", "куда", "зачем", "всех", "никогда", "можно", "при", "наконец", "два", "об", "другой", "хоть", "после", "над", "больше", "тот", "через", "эти", "нас", "про", "всего", "них", "какая", "много", "разве", "три", "эту", "моя", "впрочем", "хорошо", "свою", "этой", "перед", "иногда", "лучше", "чуть", "том", "нельзя", "такой", "им", "более", "всегда", "конечно", "всю", "между", "расскажи", "про")
         return query.lowercase()
             .replace(Regex("[^а-яa-z0-9\\s]"), " ")
             .split(Regex("\\s+"))
