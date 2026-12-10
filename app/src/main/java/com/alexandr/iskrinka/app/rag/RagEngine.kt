@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStreamReader
+import java.nio.charset.Charset
 import java.util.zip.ZipInputStream
 
 data class KnowledgeBase(
@@ -99,16 +100,30 @@ class RagEngine(private val context: Context) {
         }
     }
 
+    // ✅ ИСПРАВЛЕНО: убрана проблемная Charset.forName, упрощена логика
     private fun readTextWithEncoding(file: File): String {
-        // Пробуем UTF-8, если кракозябры — Windows-1251
+        // Сначала пробуем UTF-8 (самый частый случай)
         val utf8Text = file.readText(Charsets.UTF_8)
-        if (utf8Text.any { it.code > 127 && it !in 'А'..'я' && it !in 'а'..'я' && it !in 'Ё'..'ё' }) {
+        
+        // Проверяем, нет ли "кракозябр" — символов, которые появляются при чтении Windows-1251 как UTF-8
+        // Типичные маркеры: последовательности вроде "РђР", "СЃ", "РїСЂ" 
+        val hasMojibake = utf8Text.contains("Р") && utf8Text.contains("С") && 
+            (utf8Text.contains("Рђ") || utf8Text.contains("СЃ") || utf8Text.contains("Рї"))
+        
+        if (hasMojibake) {
+            // Пробуем Windows-1251
             return try {
-                InputStreamReader(file.inputStream(), Charsets.forName("Windows-1251")).use { it.readText() }
+                val win1251 = Charset.forName("Windows-1251")
+                val reader = InputStreamReader(file.inputStream(), win1251)
+                val result = reader.readText()
+                reader.close()
+                result
             } catch (e: Exception) {
+                Log.w("RagEngine", "Windows-1251 failed, falling back to UTF-8: ${e.message}")
                 utf8Text
             }
         }
+        
         return utf8Text
     }
 
@@ -169,7 +184,6 @@ class RagEngine(private val context: Context) {
         var currentHeader = "Общий раздел"
         var hasHeaders = false
 
-        // Сначала проверяем, есть ли вообще заголовки
         for (part in parts) {
             if (headerRegex.matches(part.trim())) {
                 hasHeaders = true
@@ -178,11 +192,10 @@ class RagEngine(private val context: Context) {
         }
 
         if (!hasHeaders) {
-            // Нет заголовков — разбиваем сразу по абзацам
             val paragraphs = text.split("\n\n", "\n").filter { it.isNotBlank() }
             for (para in paragraphs) {
                 val cleanPara = para.replace(Regex("\\s+"), " ").trim()
-                if (cleanPara.length < 50) continue // Пропускаем очень короткие строки
+                if (cleanPara.length < 50) continue
                 val words = cleanPara.split(Regex("\\s+"))
                 if (words.size > 500) {
                     val sentences = cleanPara.split(Regex("(?<=[.!?])\\s+"))
@@ -206,7 +219,6 @@ class RagEngine(private val context: Context) {
             return chunks
         }
 
-        // Есть заголовки — разбиваем по ним
         for (part in parts) {
             val trimmed = part.trim()
             if (trimmed.isBlank()) continue
