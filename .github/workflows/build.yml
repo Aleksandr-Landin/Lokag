@@ -1,0 +1,35 @@
+name: Manual Android APK Build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout репозитория
+        uses: actions/checkout@v4
+
+      - name: Настройка JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Настройка Gradle 8.7
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+
+      - name: Создание local.properties
+        run: echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - name: Сборка APK (Release)
+        run: gradle assembleRelease
+
+      - name: Загрузка APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iskrinka-RAG-App
+          path: app/build/outputs/apk/release/app-release.apk
