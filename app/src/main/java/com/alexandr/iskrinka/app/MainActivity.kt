@@ -65,7 +65,11 @@ fun IskrinkaChatScreen() {
     val context = LocalContext.current
     val ragEngine = remember { RagEngine(context) }
 
-    val messages = remember { mutableStateListOf(ChatMessage(false, "Привет, Сань! Я здесь. О чём поговорим или что проанализируем сегодня?")) }
+    val messages = remember {
+        mutableStateListOf(
+            ChatMessage(false, "Привет, Сань! Я здесь. О чём поговорим или что проанализируем сегодня?")
+        )
+    }
     var inputText by remember { mutableStateOf("") }
     var isGenerating by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Готова к работе") }
@@ -75,7 +79,11 @@ fun IskrinkaChatScreen() {
     var refreshTrigger by remember { mutableStateOf(0) }
     var baseToUpdateId by remember { mutableStateOf<String?>(null) }
 
-    var systemPromptInput by remember { mutableStateOf("Ты — ИСКрИНка, мой виртуальный помощник и друг. Отвечай развернуто, анализируй данные, используй структуру и таблицы, если это уместно. Будь честной, поддерживающей и внимательной к деталям.") }
+    var systemPromptInput by remember {
+        mutableStateOf(
+            "Ты — ИСКрИНка, мой виртуальный помощник и друг. Отвечай развернуто, анализируй данные, используй структуру и таблицы, если это уместно. Будь честной, поддерживающей и внимательной к деталям."
+        )
+    }
 
     var isLmStudioMode by remember { mutableStateOf(false) }
     var lmStudioIp by remember { mutableStateOf("192.168.1.100") }
@@ -106,7 +114,10 @@ fun IskrinkaChatScreen() {
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        val config = LlamaConfig(contextSize = sharedPrefs.getInt("contextSize", 1024), threads = sharedPrefs.getInt("threads", 4))
+                        val config = LlamaConfig(
+                            contextSize = sharedPrefs.getInt("contextSize", 1024),
+                            threads = sharedPrefs.getInt("threads", 4)
+                        )
                         llamaModel = LlamaModel.load(modelPath = modelFile.absolutePath, config = config)
                     }
                     statusText = "Локальная модель успешно загружена!"
@@ -163,7 +174,8 @@ fun IskrinkaChatScreen() {
             val id = baseToUpdateId!!
             scope.launch {
                 try {
-                    val destFile = context.filesDir.listFiles()?.firstOrNull { it.name == "rag_$id" || it.name.startsWith("rag_$id.") }
+                    val destFile = context.filesDir.listFiles()
+                        ?.firstOrNull { it.name == "rag_$id" || it.name.startsWith("rag_$id.") }
                         ?: File(context.filesDir, "rag_$id.txt")
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         destFile.outputStream().use { output -> input.copyTo(output) }
@@ -178,7 +190,8 @@ fun IskrinkaChatScreen() {
             baseToUpdateId = null
         }
     }
-   Scaffold(
+
+    Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("ИСКрИНка 💙") },
@@ -188,7 +201,10 @@ fun IskrinkaChatScreen() {
                         refreshTrigger++
                         showKbDialog = true
                     }) {
-                        Text(if (activeBases.isNotEmpty()) "📚 (${activeBases.size})" else "📚", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            if (activeBases.isNotEmpty()) "📚 (${activeBases.size})" else "📚",
+                            style = MaterialTheme.typography.titleLarge
+                        )
                     }
                     IconButton(onClick = {
                         messages.clear()
@@ -197,23 +213,50 @@ fun IskrinkaChatScreen() {
                     }) {
                         Text("🗑️", style = MaterialTheme.typography.titleLarge)
                     }
-                    Button(onClick = { showSettingsDialog = true }, modifier = Modifier.padding(end = 8.dp)) {
+                    Button(
+                        onClick = { showSettingsDialog = true },
+                        modifier = Modifier.padding(end = 8.dp)
+                    ) {
                         Text("Настройки")
                     }
                 }
             )
         }
-    ) 
-    { padding ->
-        Column(modifier = Modifier.padding(padding).fillMaxSize().padding(16.dp)) {
-            Text(text = statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .padding(padding)
+                .fillMaxSize()
+                .padding(16.dp)
+        ) {
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
             Spacer(modifier = Modifier.height(8.dp))
 
             LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
                 items(messages) { message ->
-                    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = if (message.isUser) Arrangement.End else Arrangement.Start) {
-                        Card(colors = CardDefaults.cardColors(containerColor = if (message.isUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
-                            Text(text = message.text, modifier = Modifier.padding(8.dp), style = MaterialTheme.typography.bodyLarge)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = if (message.isUser) Arrangement.End else Arrangement.Start
+                    ) {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (message.isUser)
+                                    MaterialTheme.colorScheme.primaryContainer
+                                else
+                                    MaterialTheme.colorScheme.surfaceVariant
+                            )
+                        ) {
+                            Text(
+                                text = message.text,
+                                modifier = Modifier.padding(8.dp),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
                         }
                     }
                 }
@@ -228,209 +271,268 @@ fun IskrinkaChatScreen() {
                     enabled = !isGenerating && (isLmStudioMode || llamaModel != null)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Button(onClick = {
-                    val userMessage = inputText
-                    if (userMessage.isNotBlank() && (isLmStudioMode || llamaModel != null)) {
-                        messages.add(ChatMessage(true, userMessage))
-                        inputText = ""
-                        isGenerating = true
-                        messages.add(ChatMessage(false, ""))
-                        val aiMessageIndex = messages.lastIndex
+                Button(
+                    onClick = {
+                        val userMessage = inputText
+                        if (userMessage.isNotBlank() && (isLmStudioMode || llamaModel != null)) {
+                            messages.add(ChatMessage(true, userMessage))
+                            inputText = ""
+                            isGenerating = true
+                            messages.add(ChatMessage(false, ""))
+                            val aiMessageIndex = messages.lastIndex
 
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    val limit = sharedPrefs.getInt("historyLimit", 6).coerceAtLeast(1)
-                                    val historySlice = messages.dropLast(1).takeLast(limit)
-                                    val historyPrompt = historySlice.joinToString("\n") { msg ->
-                                        if (msg.isUser) "<|im_start|>user\n${msg.text}<|im_end|>" else "<|im_start|>assistant\n${msg.text}<|im_end|>"
-                                    }
-
-                                    val activeBases = ragEngine.getAllBases().filter { it.isActive }
-                                    val ragContext = if (activeBases.isNotEmpty()) {
-                                        val chunks = ragEngine.search(userMessage, activeBases)
-                                        if (chunks.isNotEmpty()) {
-                                            "Контекст из базы знаний:\n" + chunks.joinToString("\n---\n") { "Источник: ${it.sourceName}\nТекст: ${it.text.take(700)}" } + "\n\nОтвечай, опираясь на этот контекст. Если в контексте нет ответа, честно скажи об этом."
-                                        } else ""
-                                    } else ""
-
-                                    val finalSystemPrompt = if (ragContext.isNotBlank()) {
-                                        "$systemPromptInput\n\n$ragContext"
-                                    } else {
-                                        systemPromptInput
-                                    }
-
-                                    if (isLmStudioMode) {
-                                        val client = OkHttpClient()
-                                        val messagesArray = JSONArray()
-                                        messagesArray.put(JSONObject().put("role", "system").put("content", finalSystemPrompt))
-                                        for (msg in historySlice) {
-                                            val role = if (msg.isUser) "user" else "assistant"
-                                            messagesArray.put(JSONObject().put("role", role).put("content", msg.text))
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        val limit = sharedPrefs.getInt("historyLimit", 6).coerceAtLeast(1)
+                                        val historySlice = messages.dropLast(1).takeLast(limit)
+                                        val historyPrompt = historySlice.joinToString("\n") { msg ->
+                                            if (msg.isUser)
+                                                "<|im_start|>user\n${msg.text}<|im_end|>"
+                                            else
+                                                "<|im_start|>assistant\n${msg.text}<|im_end|>"
                                         }
-                                        messagesArray.put(JSONObject().put("role", "user").put("content", userMessage))
 
-                                        val payload = JSONObject()
-                                            .put("model", "local-model")
-                                            .put("messages", messagesArray)
-                                            .put("stream", true)
-                                            .put("temperature", 0.7)
+                                        val activeBases = ragEngine.getAllBases().filter { it.isActive }
+                                        val ragContext = if (activeBases.isNotEmpty()) {
+                                            val chunks = ragEngine.search(userMessage, activeBases)
+                                            if (chunks.isNotEmpty()) {
+                                                "Контекст из базы знаний:\n" +
+                                                        chunks.joinToString("\n---\n") {
+                                                            "Источник: ${it.sourceName}\nТекст: ${it.text.take(700)}"
+                                                        } +
+                                                        "\n\nОтвечай, опираясь на этот контекст. Если в контексте нет ответа, честно скажи об этом."
+                                            } else ""
+                                        } else ""
 
-                                        val request = Request.Builder()
-                                            .url("http://$lmStudioIp:$lmStudioPort/v1/chat/completions")
-                                            .addHeader("Content-Type", "application/json")
-                                            .post(payload.toString().toRequestBody("application/json".toMediaType()))
-                                            .build()
+                                        val finalSystemPrompt = if (ragContext.isNotBlank()) {
+                                            "$systemPromptInput\n\n$ragContext"
+                                        } else {
+                                            systemPromptInput
+                                        }
 
-                                        client.newCall(request).enqueue(object : Callback {
-                                            override fun onFailure(call: Call, e: IOException) {
-                                                withContext(Dispatchers.Main) {
-                                                    messages[aiMessageIndex] = ChatMessage(false, "❌ Ошибка сети: ${e.message}. Проверь IP-адрес, порт и запущен ли сервер в LM Studio.")
-                                                    isGenerating = false
-                                                }
+                                        if (isLmStudioMode) {
+                                            val client = OkHttpClient()
+                                            val messagesArray = JSONArray()
+                                            messagesArray.put(
+                                                JSONObject().put("role", "system").put("content", finalSystemPrompt)
+                                            )
+                                            for (msg in historySlice) {
+                                                val role = if (msg.isUser) "user" else "assistant"
+                                                messagesArray.put(JSONObject().put("role", role).put("content", msg.text))
                                             }
-                                            override fun onResponse(call: Call, response: Response) {
-                                                if (!response.isSuccessful) {
+                                            messagesArray.put(JSONObject().put("role", "user").put("content", userMessage))
+
+                                            val payload = JSONObject()
+                                                .put("model", "local-model")
+                                                .put("messages", messagesArray)
+                                                .put("stream", true)
+                                                .put("temperature", 0.7)
+
+                                            val request = Request.Builder()
+                                                .url("http://$lmStudioIp:$lmStudioPort/v1/chat/completions")
+                                                .addHeader("Content-Type", "application/json")
+                                                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                                                .build()
+
+                                            client.newCall(request).enqueue(object : Callback {
+                                                override fun onFailure(call: Call, e: IOException) {
                                                     withContext(Dispatchers.Main) {
-                                                        messages[aiMessageIndex] = ChatMessage(false, "❌ Ошибка сервера: ${response.code}")
+                                                        messages[aiMessageIndex] = ChatMessage(
+                                                            false,
+                                                            "❌ Ошибка сети: ${e.message}. Проверь IP-адрес, порт и запущен ли сервер в LM Studio."
+                                                        )
                                                         isGenerating = false
                                                     }
-                                                    return
                                                 }
-                                                response.body?.source()?.use { source ->
-                                                    while (!source.exhausted()) {
-                                                        val line = source.readUtf8Line() ?: break
-                                                        if (line.startsWith("data: ")) {
-                                                            val data = line.removePrefix("data: ").trim()
-                                                            if (data == "[DONE]") break
-                                                            try {
-                                                                val jsonResp = JSONObject(data)
-                                                                val choices = jsonResp.getJSONArray("choices")
-                                                                if (choices.length() > 0) {
-                                                                    val delta = choices.getJSONObject(0).optJSONObject("delta")
-                                                                    if (delta != null) {
-                                                                        val content = delta.optString("content", "")
-                                                                        if (content.isNotEmpty()) {
-                                                                            withContext(Dispatchers.Main) {
-                                                                                val currentMsg = messages[aiMessageIndex]
-                                                                                messages[aiMessageIndex] = currentMsg.copy(text = currentMsg.text + content)
+
+                                                override fun onResponse(call: Call, response: Response) {
+                                                    if (!response.isSuccessful) {
+                                                        withContext(Dispatchers.Main) {
+                                                            messages[aiMessageIndex] = ChatMessage(
+                                                                false,
+                                                                "❌ Ошибка сервера: ${response.code}"
+                                                            )
+                                                            isGenerating = false
+                                                        }
+                                                        return
+                                                    }
+                                                    response.body?.source()?.use { source ->
+                                                        while (!source.exhausted()) {
+                                                            val line = source.readUtf8Line() ?: break
+                                                            if (line.startsWith("data: ")) {
+                                                                val data = line.removePrefix("data: ").trim()
+                                                                if (data == "[DONE]") break
+                                                                try {
+                                                                    val jsonResp = JSONObject(data)
+                                                                    val choices = jsonResp.getJSONArray("choices")
+                                                                    if (choices.length() > 0) {
+                                                                        val delta = choices.getJSONObject(0)
+                                                                            .optJSONObject("delta")
+                                                                        if (delta != null) {
+                                                                            val content = delta.optString("content", "")
+                                                                            if (content.isNotEmpty()) {
+                                                                                withContext(Dispatchers.Main) {
+                                                                                    val currentMsg = messages[aiMessageIndex]
+                                                                                    messages[aiMessageIndex] = currentMsg.copy(
+                                                                                        text = currentMsg.text + content
+                                                                                    )
+                                                                                }
                                                                             }
                                                                         }
                                                                     }
+                                                                } catch (e: Exception) {
+                                                                    // Игнорируем ошибки парсинга неполных чанков
                                                                 }
-                                                            } catch (e: Exception) {
-                                                                // Игнорируем ошибки парсинга неполных чанков
                                                             }
                                                         }
                                                     }
+                                                    withContext(Dispatchers.Main) {
+                                                        isGenerating = false
+                                                    }
                                                 }
-                                                withContext(Dispatchers.Main) {
-                                                    isGenerating = false
+                                            })
+                                        } else {
+                                            val prompt = """
+<|im_start|>system
+$finalSystemPrompt<|im_end|>
+$historyPrompt
+<|im_start|>user
+$userMessage<|im_end|>
+<|im_start|>assistant
+                                            """.trimIndent()
+
+                                            val flow = llamaModel?.generateStream(prompt = prompt)
+                                            if (flow != null) {
+                                                flow.flowOn(Dispatchers.IO).collect { token ->
+                                                    var cleanToken = token
+                                                        .replace("<|im_end|>", "")
+                                                        .replace("<|im_start|>", "")
+                                                        .replace("assistant", "")
+                                                        .replace("user", "")
+                                                        .replace("system", "")
+                                                    if (cleanToken.isNotBlank()) {
+                                                        withContext(Dispatchers.Main) {
+                                                            val currentMsg = messages[aiMessageIndex]
+                                                            messages[aiMessageIndex] = currentMsg.copy(
+                                                                text = currentMsg.text + cleanToken
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
-                                        })
-                                    }else {
-    // Локальный режим
-                                     val limit = sharedPrefs.getInt("historyLimit", 6).coerceAtLeast(1)
-                                     val historySlice = messages.dropLast(1).takeLast(limit)
-                                     val historyPrompt = historySlice.joinToString("\n") { msg ->
-                                      if (msg.isUser) "<|im_start|>user\n${msg.text}<|im_end|>" else "<|im_start|>assistant\n${msg.text}<|im_end|>"
-    }
-
-                                     val activeBases = ragEngine.getAllBases().filter { it.isActive }
-                                     val ragContext = if (activeBases.isNotEmpty()) {
-                                       val chunks = ragEngine.search(userMessage, activeBases)
-                                       if (chunks.isNotEmpty()) {
-            "Контекст из базы знаний:\n" + chunks.joinToString("\n---\n") { "Источник: ${it.sourceName}\nТекст: ${it.text.take(700)}" } + "\n\nОтвечай, опираясь на этот контекст. Если в контексте нет ответа, честно скажи об этом."
-                                       } else ""
-                                    } else ""
-
-                                    val finalSystemPrompt = if (ragContext.isNotBlank()) {
-        "$systemPromptInput\n\n$ragContext"
-                                   } else {
-                                      systemPromptInput
-                                   }
-
-                                   val prompt = """
-								<|im_start|>system
-								$finalSystemPrompt<|im_end|>
-								$historyPrompt
-								<|im_start|>user
-								$userMessage<|im_end|>
-								<|im_start|>assistant
-                                """.trimIndent()
-
-   							   val flow = llamaModel?.generateStream(prompt = prompt)
-                                  if (flow != null) {
-                                     flow.flowOn(Dispatchers.IO).collect { token ->
-                                       var cleanToken = token
-                                        .replace("<|im_end|>", "")
-                                        .replace("<|im_start|>", "")
-                                        .replace("assistant", "")
-                                        .replace("user", "")
-                                        .replace("system", "")
-                                     if (cleanToken.isNotBlank()) {
-                                        withContext(Dispatchers.Main) {
-                                          val currentMsg = messages[aiMessageIndex]
-                                          messages[aiMessageIndex] = currentMsg.copy(text = currentMsg.text + cleanToken)
-                }
-            }
-        }
-    }
-}} catch (e: Throwable) {
-                                withContext(Dispatchers.Main) {
-                                    val errMsg = if (e is OutOfMemoryError) "Не хватает памяти. Попробуй модель поменьше или уменьши контекст." else "Ошибка: ${e.message}"
-                                    messages[aiMessageIndex] = ChatMessage(false, errMsg)
+                                        }
+                                    }
+                                } catch (e: Throwable) {
+                                    withContext(Dispatchers.Main) {
+                                        val errMsg = if (e is OutOfMemoryError)
+                                            "Не хватает памяти. Попробуй модель поменьше или уменьши контекст."
+                                        else
+                                            "Ошибка: ${e.message}"
+                                        messages[aiMessageIndex] = ChatMessage(false, errMsg)
+                                    }
+                                } finally {
+                                    withContext(Dispatchers.Main) { isGenerating = false }
                                 }
-                            } finally {
-                                withContext(Dispatchers.Main) { isGenerating = false }
                             }
                         }
-                    }
-                }, enabled = !isGenerating && (isLmStudioMode || llamaModel != null)) {
-                    if (isGenerating) CircularProgressIndicator(modifier = Modifier.size(24.dp), color = MaterialTheme.colorScheme.onPrimary)
-                    else Text("➤")
+                    },
+                    enabled = !isGenerating && (isLmStudioMode || llamaModel != null)
+                ) {
+                    if (isGenerating)
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    else
+                        Text("➤")
                 }
             }
         }
     }
-if (showSettingsDialog) {
+
+    if (showSettingsDialog) {
         AlertDialog(
             onDismissRequest = { showSettingsDialog = false },
             title = { Text("Настройки ИСКрИнки") },
             text = {
                 Column {
                     Text("Системный промпт:")
-                    OutlinedTextField(value = systemPromptInput, onValueChange = { systemPromptInput = it }, minLines = 3, maxLines = 5)
+                    OutlinedTextField(
+                        value = systemPromptInput,
+                        onValueChange = { systemPromptInput = it },
+                        minLines = 3,
+                        maxLines = 5
+                    )
                     Spacer(modifier = Modifier.height(8.dp))
-                    
+
                     // ✅ ПЕРЕКЛЮЧАТЕЛЬ РЕЖИМА
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp)
+                    ) {
                         Text("Режим LM Studio (Wi-Fi)", modifier = Modifier.weight(1f))
                         Switch(checked = isLmStudioMode, onCheckedChange = { isLmStudioMode = it })
                     }
-                    
+
                     if (isLmStudioMode) {
-                        OutlinedTextField(value = lmStudioIp, onValueChange = { lmStudioIp = it }, label = { Text("IP-адрес ПК (напр. 192.168.1.100)") }, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(
+                            value = lmStudioIp,
+                            onValueChange = { lmStudioIp = it },
+                            label = { Text("IP-адрес ПК (напр. 192.168.1.100)") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(value = lmStudioPort, onValueChange = { lmStudioPort = it }, label = { Text("Порт (обычно 1234)") }, modifier = Modifier.fillMaxWidth())
-                        Text("Убедись, что в LM Studio запущен сервер и он доступен в локальной сети.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedTextField(
+                            value = lmStudioPort,
+                            onValueChange = { lmStudioPort = it },
+                            label = { Text("Порт (обычно 1234)") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            "Убедись, что в LM Studio запущен сервер и он доступен в локальной сети.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     } else {
                         Row {
-                            OutlinedTextField(value = contextSize, onValueChange = { contextSize = it }, label = { Text("Контекст") }, modifier = Modifier.weight(1f))
+                            OutlinedTextField(
+                                value = contextSize,
+                                onValueChange = { contextSize = it },
+                                label = { Text("Контекст") },
+                                modifier = Modifier.weight(1f)
+                            )
                             Spacer(modifier = Modifier.width(8.dp))
-                            OutlinedTextField(value = threadsCount, onValueChange = { threadsCount = it }, label = { Text("Потоки") }, modifier = Modifier.weight(1f))
+                            OutlinedTextField(
+                                value = threadsCount,
+                                onValueChange = { threadsCount = it },
+                                label = { Text("Потоки") },
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                         Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(value = historyLimit, onValueChange = { historyLimit = it }, label = { Text("Глубина памяти") }, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(
+                            value = historyLimit,
+                            onValueChange = { historyLimit = it },
+                            label = { Text("Глубина памяти") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         Spacer(modifier = Modifier.height(16.dp))
                         HorizontalDivider()
                         Spacer(modifier = Modifier.height(16.dp))
                         Text("Локальная модель (.gguf):")
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Button(onClick = { filePickerLauncher.launch("*/*") }) { Text("Выбрать файл") }
+                            Button(onClick = { filePickerLauncher.launch("*/*") }) {
+                                Text("Выбрать файл")
+                            }
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(selectedModelFileName, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            Text(
+                                selectedModelFileName,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
@@ -445,12 +547,21 @@ if (showSettingsDialog) {
                                 withContext(Dispatchers.IO) {
                                     llamaModel?.close()
                                     statusText = "Обновляю локальную модель..."
-                                    context.contentResolver.openInputStream(uri)?.use { input -> modelFile.outputStream().use { output -> input.copyTo(output) } }
+                                    context.contentResolver.openInputStream(uri)?.use { input ->
+                                        modelFile.outputStream().use { output -> input.copyTo(output) }
+                                    }
                                     statusText = "Инициализирую движок..."
                                     val cSize = contextSize.toIntOrNull() ?: 1024
                                     val tCount = threadsCount.toIntOrNull() ?: 4
-                                    sharedPrefs.edit().putInt("contextSize", cSize).putInt("threads", tCount).putInt("historyLimit", historyLimit.toIntOrNull() ?: 6).apply()
-                                    llamaModel = LlamaModel.load(modelPath = modelFile.absolutePath, config = LlamaConfig(contextSize = cSize, threads = tCount))
+                                    sharedPrefs.edit()
+                                        .putInt("contextSize", cSize)
+                                        .putInt("threads", tCount)
+                                        .putInt("historyLimit", historyLimit.toIntOrNull() ?: 6)
+                                        .apply()
+                                    llamaModel = LlamaModel.load(
+                                        modelPath = modelFile.absolutePath,
+                                        config = LlamaConfig(contextSize = cSize, threads = tCount)
+                                    )
                                 }
                                 statusText = "Локальная модель успешно обновлена!"
                                 selectedModelFileName = "iskrinka_model.gguf"
@@ -462,7 +573,9 @@ if (showSettingsDialog) {
                     }
                 }) { Text("Сохранить") }
             },
-            dismissButton = { TextButton(onClick = { showSettingsDialog = false }) { Text("Отмена") } }
+            dismissButton = {
+                TextButton(onClick = { showSettingsDialog = false }) { Text("Отмена") }
+            }
         )
     }
 
@@ -474,21 +587,49 @@ if (showSettingsDialog) {
             onDismissRequest = { showKbDialog = false },
             title = { Text("📚 База знаний") },
             text = {
-                Column(modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
-                    Button(onClick = { addKbFilePickerLauncher.launch("*/*") }, modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 400.dp)
+                ) {
+                    Button(
+                        onClick = { addKbFilePickerLauncher.launch("*/*") },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Text("➕ Добавить новый файл (TXT, MD, PDF, DOCX)")
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     LazyColumn {
                         items(bases) { base ->
-                            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = base.isActive, onCheckedChange = {
-                                    ragEngine.toggleBaseActive(base.id, it)
-                                    refreshTrigger++
-                                })
-                                Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                                    Text(base.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
-                                    Text(if (base.isActive) "✅ Активна (${base.chunkCount} чанков)" else "⏸️ Неактивна", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = base.isActive,
+                                    onCheckedChange = {
+                                        ragEngine.toggleBaseActive(base.id, it)
+                                        refreshTrigger++
+                                    }
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 8.dp)
+                                ) {
+                                    Text(
+                                        base.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 2
+                                    )
+                                    Text(
+                                        if (base.isActive) "✅ Активна (${base.chunkCount} чанков)"
+                                        else "⏸️ Неактивна",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                                 IconButton(onClick = {
                                     baseToUpdateId = base.id
@@ -500,7 +641,11 @@ if (showSettingsDialog) {
                                     ragEngine.deleteBase(base.id)
                                     refreshTrigger++
                                 }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = MaterialTheme.colorScheme.error)
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Удалить",
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
                                 }
                             }
                             HorizontalDivider()
@@ -508,7 +653,9 @@ if (showSettingsDialog) {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showKbDialog = false }) { Text("Закрыть") } }
+            confirmButton = {
+                TextButton(onClick = { showKbDialog = false }) { Text("Закрыть") }
+            }
         )
     }
-                       }
+}
