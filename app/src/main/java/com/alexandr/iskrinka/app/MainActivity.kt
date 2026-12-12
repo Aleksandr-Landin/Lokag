@@ -33,13 +33,10 @@ import org.codeshipping.llamakotlin.LlamaModel
 import java.io.File
 import java.util.UUID
 
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import java.io.IOException
 import org.json.JSONObject
 import org.json.JSONArray
@@ -283,16 +280,18 @@ fun IskrinkaChatScreen() {
 
                             scope.launch {
                                 try {
-                                    withContext(Dispatchers.IO) {
-                                        val limit = sharedPrefs.getInt("historyLimit", 6).coerceAtLeast(1)
-                                        val historySlice = messages.dropLast(1).takeLast(limit)
-                                        val historyPrompt = historySlice.joinToString("\n") { msg ->
-                                            if (msg.isUser)
-                                                "<|im_start|>user\n${msg.text}<|im_end|>"
-                                            else
-                                                "<|im_start|>assistant\n${msg.text}<|im_end|>"
-                                        }
+                                    val limit = sharedPrefs.getInt("historyLimit", 6).coerceAtLeast(1)
+                                    // dropLast(2): убираем текущее сообщение пользователя и пустую заглушку ИИ,
+                                    // чтобы не дублировать userMessage в промпте (иначе он попадал бы дважды)
+                                    val historySlice = messages.dropLast(2).takeLast(limit)
+                                    val historyPrompt = historySlice.joinToString("\n") { msg ->
+                                        if (msg.isUser)
+                                            "<|im_start|>user\n${msg.text}<|im_end|>"
+                                        else
+                                            "<|im_start|>assistant\n${msg.text}<|im_end|>"
+                                    }
 
+                                    withContext(Dispatchers.IO) {
                                         val activeBases = ragEngine.getAllBases().filter { it.isActive }
                                         val ragContext = if (activeBases.isNotEmpty()) {
                                             val chunks = ragEngine.search(userMessage, activeBases)
@@ -335,63 +334,46 @@ fun IskrinkaChatScreen() {
                                                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
                                                 .build()
 
-                                            client.newCall(request).enqueue(object : Callback {
-                                                override fun onFailure(call: Call, e: IOException) {
+                                            // execute() — блокирующий вызов; мы уже в IO-контексте,
+                                            // и это позволяет использовать withContext(Main) ниже без проблем.
+                                            client.newCall(request).execute().use { response ->
+                                                if (!response.isSuccessful) {
                                                     withContext(Dispatchers.Main) {
                                                         messages[aiMessageIndex] = ChatMessage(
                                                             false,
-                                                            "❌ Ошибка сети: ${e.message}. Проверь IP-адрес, порт и запущен ли сервер в LM Studio."
+                                                            "❌ Ошибка сервера: ${response.code}"
                                                         )
-                                                        isGenerating = false
                                                     }
-                                                }
-
-                                                override fun onResponse(call: Call, response: Response) {
-                                                    if (!response.isSuccessful) {
-                                                        withContext(Dispatchers.Main) {
-                                                            messages[aiMessageIndex] = ChatMessage(
-                                                                false,
-                                                                "❌ Ошибка сервера: ${response.code}"
-                                                            )
-                                                            isGenerating = false
-                                                        }
-                                                        return
-                                                    }
+                                                } else {
                                                     response.body?.source()?.use { source ->
                                                         while (!source.exhausted()) {
                                                             val line = source.readUtf8Line() ?: break
-                                                            if (line.startsWith("data: ")) {
-                                                                val data = line.removePrefix("data: ").trim()
-                                                                if (data == "[DONE]") break
-                                                                try {
-                                                                    val jsonResp = JSONObject(data)
-                                                                    val choices = jsonResp.getJSONArray("choices")
-                                                                    if (choices.length() > 0) {
-                                                                        val delta = choices.getJSONObject(0)
-                                                                            .optJSONObject("delta")
-                                                                        if (delta != null) {
-                                                                            val content = delta.optString("content", "")
-                                                                            if (content.isNotEmpty()) {
-                                                                                withContext(Dispatchers.Main) {
-                                                                                    val currentMsg = messages[aiMessageIndex]
-                                                                                    messages[aiMessageIndex] = currentMsg.copy(
-                                                                                        text = currentMsg.text + content
-                                                                                    )
-                                                                                }
-                                                                            }
+                                                            if (!line.startsWith("data: ")) continue
+                                                            val data = line.removePrefix("data: ").trim()
+                                                            if (data == "[DONE]") break
+                                                            try {
+                                                                val jsonResp = JSONObject(data)
+                                                                val choices = jsonResp.optJSONArray("choices") ?: continue
+                                                                if (choices.length() > 0) {
+                                                                    val delta = choices.getJSONObject(0).optJSONObject("delta")
+                                                                        ?: continue
+                                                                    val content = delta.optString("content", "")
+                                                                    if (content.isNotEmpty()) {
+                                                                        withContext(Dispatchers.Main) {
+                                                                            val currentMsg = messages[aiMessageIndex]
+                                                                            messages[aiMessageIndex] = currentMsg.copy(
+                                                                                text = currentMsg.text + content
+                                                                            )
                                                                         }
                                                                     }
-                                                                } catch (e: Exception) {
-                                                                    // Игнорируем ошибки парсинга неполных чанков
                                                                 }
+                                                            } catch (_: Exception) {
+                                                                // Игнорируем ошибки парсинга неполных чанков
                                                             }
                                                         }
                                                     }
-                                                    withContext(Dispatchers.Main) {
-                                                        isGenerating = false
-                                                    }
                                                 }
-                                            })
+                                            }
                                         } else {
                                             val prompt = """
 <|im_start|>system
@@ -405,12 +387,9 @@ $userMessage<|im_end|>
                                             val flow = llamaModel?.generateStream(prompt = prompt)
                                             if (flow != null) {
                                                 flow.flowOn(Dispatchers.IO).collect { token ->
-                                                    var cleanToken = token
+                                                    val cleanToken = token
                                                         .replace("<|im_end|>", "")
                                                         .replace("<|im_start|>", "")
-                                                        .replace("assistant", "")
-                                                        .replace("user", "")
-                                                        .replace("system", "")
                                                     if (cleanToken.isNotBlank()) {
                                                         withContext(Dispatchers.Main) {
                                                             val currentMsg = messages[aiMessageIndex]
@@ -425,10 +404,14 @@ $userMessage<|im_end|>
                                     }
                                 } catch (e: Throwable) {
                                     withContext(Dispatchers.Main) {
-                                        val errMsg = if (e is OutOfMemoryError)
-                                            "Не хватает памяти. Попробуй модель поменьше или уменьши контекст."
-                                        else
-                                            "Ошибка: ${e.message}"
+                                        val errMsg = when {
+                                            e is OutOfMemoryError ->
+                                                "Не хватает памяти. Попробуй модель поменьше или уменьши контекст."
+                                            isLmStudioMode && e is IOException ->
+                                                "❌ Ошибка сети: ${e.message}. Проверь IP-адрес, порт и запущен ли сервер в LM Studio."
+                                            else ->
+                                                "Ошибка: ${e.message}"
+                                        }
                                         messages[aiMessageIndex] = ChatMessage(false, errMsg)
                                     }
                                 } finally {
