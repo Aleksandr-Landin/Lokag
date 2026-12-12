@@ -28,6 +28,7 @@ import com.alexandr.iskrinka.app.rag.RagEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.*
 import org.codeshipping.llamakotlin.LlamaConfig
 import org.codeshipping.llamakotlin.LlamaModel
 import java.io.File
@@ -40,6 +41,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import org.json.JSONObject
 import org.json.JSONArray
+import java.util.concurrent.TimeUnit
 
 data class ChatMessage(val isUser: Boolean, val text: String)
 
@@ -281,8 +283,7 @@ fun IskrinkaChatScreen() {
                             scope.launch {
                                 try {
                                     val limit = sharedPrefs.getInt("historyLimit", 6).coerceAtLeast(1)
-                                    // dropLast(2): убираем текущее сообщение пользователя и пустую заглушку ИИ,
-                                    // чтобы не дублировать userMessage в промпте (иначе он попадал бы дважды)
+                                    // dropLast(2): убираем текущее сообщение пользователя и пустую заглушку ИИ
                                     val historySlice = messages.dropLast(2).takeLast(limit)
                                     val historyPrompt = historySlice.joinToString("\n") { msg ->
                                         if (msg.isUser)
@@ -311,7 +312,12 @@ fun IskrinkaChatScreen() {
                                         }
 
                                         if (isLmStudioMode) {
-                                            val client = OkHttpClient()
+                                            // Добавлен таймаут на подключение, чтобы не висло бесконечно
+                                            val client = OkHttpClient.Builder()
+                                                .connectTimeout(10, TimeUnit.SECONDS)
+                                                .readTimeout(120, TimeUnit.SECONDS)
+                                                .build()
+                                                
                                             val messagesArray = JSONArray()
                                             messagesArray.put(
                                                 JSONObject().put("role", "system").put("content", finalSystemPrompt)
@@ -334,8 +340,7 @@ fun IskrinkaChatScreen() {
                                                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
                                                 .build()
 
-                                            // execute() — блокирующий вызов; мы уже в IO-контексте,
-                                            // и это позволяет использовать withContext(Main) ниже без проблем.
+                                            // execute() — блокирующий вызов; мы уже в IO-контексте
                                             client.newCall(request).execute().use { response ->
                                                 if (!response.isSuccessful) {
                                                     withContext(Dispatchers.Main) {
@@ -385,8 +390,10 @@ $userMessage<|im_end|>
                                             """.trimIndent()
 
                                             val flow = llamaModel?.generateStream(prompt = prompt)
-                                            if (flow != null) {
-                                                flow.flowOn(Dispatchers.IO).collect { token ->
+                                            
+                                            // Безопасный вызов через let для nullable-типа
+                                            flow?.let { safeFlow ->
+                                                safeFlow.flowOn(Dispatchers.IO).collect { token ->
                                                     val cleanToken = token
                                                         .replace("<|im_end|>", "")
                                                         .replace("<|im_start|>", "")
