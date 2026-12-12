@@ -329,34 +329,55 @@ fun IskrinkaChatScreen() {
                                                 }
                                             }
                                         })
-                                    } } else {
-    val prompt = """
-<|im_start|>system
-$finalSystemPrompt<|im_end|>
-$historyPrompt
-<|im_start|>user
-$userMessage<|im_end|>
-<|im_start|>assistant
-    """.trimIndent()
+                                    }else {
+    // Локальный режим
+                                     val limit = sharedPrefs.getInt("historyLimit", 6).coerceAtLeast(1)
+                                     val historySlice = messages.dropLast(1).takeLast(limit)
+                                     val historyPrompt = historySlice.joinToString("\n") { msg ->
+                                      if (msg.isUser) "<|im_start|>user\n${msg.text}<|im_end|>" else "<|im_start|>assistant\n${msg.text}<|im_end|>"
+    }
 
-    val flow = llamaModel?.generateStream(prompt = prompt)
-    if (flow != null) {
-        flow.flowOn(Dispatchers.IO).collect { token ->
-            var cleanToken = token
-                .replace("<|im_end|>", "")
-                .replace("<|im_start|>", "")
-                .replace("assistant", "")
-                .replace("user", "")
-                .replace("system", "")
-            if (cleanToken.isNotBlank()) {
-                withContext(Dispatchers.Main) {
-                    val currentMsg = messages[aiMessageIndex]
-                    messages[aiMessageIndex] = currentMsg.copy(text = currentMsg.text + cleanToken)
+                                     val activeBases = ragEngine.getAllBases().filter { it.isActive }
+                                     val ragContext = if (activeBases.isNotEmpty()) {
+                                       val chunks = ragEngine.search(userMessage, activeBases)
+                                       if (chunks.isNotEmpty()) {
+            "Контекст из базы знаний:\n" + chunks.joinToString("\n---\n") { "Источник: ${it.sourceName}\nТекст: ${it.text.take(700)}" } + "\n\nОтвечай, опираясь на этот контекст. Если в контексте нет ответа, честно скажи об этом."
+                                       } else ""
+                                    } else ""
+
+                                    val finalSystemPrompt = if (ragContext.isNotBlank()) {
+        "$systemPromptInput\n\n$ragContext"
+                                   } else {
+                                      systemPromptInput
+                                   }
+
+                                   val prompt = """
+								<|im_start|>system
+								$finalSystemPrompt<|im_end|>
+								$historyPrompt
+								<|im_start|>user
+								$userMessage<|im_end|>
+								<|im_start|>assistant
+                                """.trimIndent()
+
+   							   val flow = llamaModel?.generateStream(prompt = prompt)
+                                  if (flow != null) {
+                                     flow.flowOn(Dispatchers.IO).collect { token ->
+                                       var cleanToken = token
+                                        .replace("<|im_end|>", "")
+                                        .replace("<|im_start|>", "")
+                                        .replace("assistant", "")
+                                        .replace("user", "")
+                                        .replace("system", "")
+                                     if (cleanToken.isNotBlank()) {
+                                        withContext(Dispatchers.Main) {
+                                          val currentMsg = messages[aiMessageIndex]
+                                          messages[aiMessageIndex] = currentMsg.copy(text = currentMsg.text + cleanToken)
                 }
             }
         }
     }
-}                            } catch (e: Throwable) {
+}} catch (e: Throwable) {
                                 withContext(Dispatchers.Main) {
                                     val errMsg = if (e is OutOfMemoryError) "Не хватает памяти. Попробуй модель поменьше или уменьши контекст." else "Ошибка: ${e.message}"
                                     messages[aiMessageIndex] = ChatMessage(false, errMsg)
@@ -490,4 +511,4 @@ if (showSettingsDialog) {
             confirmButton = { TextButton(onClick = { showKbDialog = false }) { Text("Закрыть") } }
         )
     }
-}
+                       }
