@@ -329,33 +329,34 @@ fun IskrinkaChatScreen() {
                                                 }
                                             }
                                         })
-                                    } else {
-                                        val prompt = """
+                                    } } else {
+    val prompt = """
 <|im_start|>system
 $finalSystemPrompt<|im_end|>
 $historyPrompt
 <|im_start|>user
 $userMessage<|im_end|>
 <|im_start|>assistant
-                                        """.trimIndent()
+    """.trimIndent()
 
-                                        llamaModel?.generateStream(prompt = prompt)?.collect { token ->
-                                            var cleanToken = token
-                                                .replace("<|im_end|>", "")
-                                                .replace("<|im_start|>", "")
-                                                .replace("assistant", "")
-                                                .replace("user", "")
-                                                .replace("system", "")
-                                            if (cleanToken.isNotBlank()) {
-                                                withContext(Dispatchers.Main) {
-                                                    val currentMsg = messages[aiMessageIndex]
-                                                    messages[aiMessageIndex] = currentMsg.copy(text = currentMsg.text + cleanToken)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            } catch (e: Throwable) {
+    val flow = llamaModel?.generateStream(prompt = prompt)
+    if (flow != null) {
+        flow.flowOn(Dispatchers.IO).collect { token ->
+            var cleanToken = token
+                .replace("<|im_end|>", "")
+                .replace("<|im_start|>", "")
+                .replace("assistant", "")
+                .replace("user", "")
+                .replace("system", "")
+            if (cleanToken.isNotBlank()) {
+                withContext(Dispatchers.Main) {
+                    val currentMsg = messages[aiMessageIndex]
+                    messages[aiMessageIndex] = currentMsg.copy(text = currentMsg.text + cleanToken)
+                }
+            }
+        }
+    }
+}                            } catch (e: Throwable) {
                                 withContext(Dispatchers.Main) {
                                     val errMsg = if (e is OutOfMemoryError) "Не хватает памяти. Попробуй модель поменьше или уменьши контекст." else "Ошибка: ${e.message}"
                                     messages[aiMessageIndex] = ChatMessage(false, errMsg)
