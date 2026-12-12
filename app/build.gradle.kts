@@ -12,8 +12,8 @@ android {
         applicationId = "com.alexandr.iskrinka.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.3.0-RAG-Fix"
+        versionCode = 5
+        versionName = "1.4.0-LMStudio"
     }
 
     buildTypes {
@@ -49,10 +49,13 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material:material-icons-extended:1.7.6")
     
-    // ✅ НОВОЕ: для корректного получения имени файла из content:// URI
     implementation("androidx.documentfile:documentfile:1.0.1")
 
+    // Локальный движок
     implementation("org.codeshipping:llama-kotlin-android:0.1.7")
+    
+    // ✅ НОВОЕ: Сетевой клиент для связи с LM Studio
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
