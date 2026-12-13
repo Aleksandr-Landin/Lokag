@@ -27,13 +27,13 @@ android {
             cmake {
                 cppFlags += "-std=c++17 -fexceptions -frtti"
                 
-                // ✅ ПРАВИЛЬНЫЕ ФЛАГИ ДЛЯ СБОРКИ БЕЗ ОШИБОК
-                arguments += "-DGGML_NATIVE=OFF"
-                arguments += "-DGGML_CPU_ARM_ARCH=armv8.6-a+i8mm+dotprod+fp16"
-                arguments += "-DGGML_CPU_KLEIDIAI=OFF" // Отключено из-за конфликта с NDK
+                // ✅ ПРАВИЛЬНЫЕ И БЕЗОПАСНЫЕ ФЛАГИ ДЛЯ СБОРКИ
+                arguments += "-DGGML_NATIVE=OFF"          // Обязательно для кросс-компиляции
+                arguments += "-DGGML_CPU_KLEIDIAI=ON"     // Оставляем, это рекомендация для Android
                 arguments += "-DGGML_OPENMP=OFF"
                 arguments += "-DGGML_LLAMAFILE=OFF"
                 arguments += "-DLLAMA_OPENSSL=OFF"
+                arguments += "-DLLAMA_BUILD_TESTS=OFF"    // Отключаем тесты для ускорения
             }
         }
     }
