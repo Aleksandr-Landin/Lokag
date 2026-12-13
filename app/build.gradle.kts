@@ -14,6 +14,28 @@ android {
         targetSdk = 36
         versionCode = 5
         versionName = "1.4.0-LMStudio"
+
+        // ✅ НОВОЕ ДЛЯ C++: Оставляем только 64-битную архитектуру для нашего движка
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+
+        // ✅ НОВОЕ ДЛЯ C++: Передаем магические флаги компилятору
+        externalNativeBuild {
+            cmake {
+                cppFlags += "-std=c++17 -fexceptions -frtti -march=armv8.2-a+dotprod+fp16"
+                arguments += "-DGGML_NEON=ON"
+                arguments += "-DGGML_OPENMP=ON"
+            }
+        }
+    }
+
+    // ✅ НОВОЕ ДЛЯ C++: Указываем путь к нашему CMakeLists.txt
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     buildTypes {
@@ -51,10 +73,9 @@ dependencies {
     
     implementation("androidx.documentfile:documentfile:1.0.1")
 
-    // Локальный движок
-
+    // Локальный движок (Мы его удалили, он теперь собирается через C++)
     
-    // ✅ НОВОЕ: Сетевой клиент для связи с LM Studio
+    // ✅ Сетевой клиент для связи с LM Studio
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
