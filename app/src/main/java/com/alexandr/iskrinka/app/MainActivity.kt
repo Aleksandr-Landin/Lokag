@@ -30,8 +30,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// УДАЛЕНЫ ИМПОРТЫ СТАРОЙ БИБЛИОТЕКИ
-
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -43,7 +41,7 @@ import java.util.concurrent.TimeUnit
 
 data class ChatMessage(val isUser: Boolean, val text: String)
 
-// --- НОВЫЙ МОСТ ДЛЯ C++ ДВИЖКА ---
+// --- МОСТ ДЛЯ C++ ДВИЖКА ---
 interface LlamaCallback {
     fun onToken(token: String)
     fun onComplete()
@@ -109,10 +107,9 @@ fun IskrinkaChatScreen() {
     var selectedModelUri by remember { mutableStateOf<Uri?>(null) }
     var selectedModelFileName by remember { mutableStateOf("Модель не выбрана") }
     var contextSize by remember { mutableStateOf("1024") }
-    var threadsCount by remember { mutableStateOf("4") }
+    var threadsCount by remember { mutableStateOf("2") } // ✅ По умолчанию 2 потока для G99
     var historyLimit by remember { mutableStateOf("6") }
 
-    // ЗАМЕНА: Теперь храним указатель на контекст, а не объект LlamaModel
     var contextPtr by remember { mutableLongStateOf(0L) }
     
     val scope = rememberCoroutineScope()
@@ -120,7 +117,6 @@ fun IskrinkaChatScreen() {
     val sharedPrefs = remember { context.getSharedPreferences("iskrinka_prefs", Context.MODE_PRIVATE) }
     val listState = rememberLazyListState()
 
-    // Освобождаем память при закрытии экрана
     DisposableEffect(Unit) {
         onDispose {
             if (contextPtr != 0L) {
@@ -135,7 +131,7 @@ fun IskrinkaChatScreen() {
 
     fun autoLoadModel() {
         contextSize = sharedPrefs.getInt("contextSize", 1024).toString()
-        threadsCount = sharedPrefs.getInt("threads", 4).toString()
+        threadsCount = sharedPrefs.getInt("threads", 2).toString()
         historyLimit = sharedPrefs.getInt("historyLimit", 6).toString()
         
         if (modelFile.exists() && contextPtr == 0L) {
@@ -144,7 +140,7 @@ fun IskrinkaChatScreen() {
                 try {
                     withContext(Dispatchers.IO) {
                         val cSize = sharedPrefs.getInt("contextSize", 1024)
-                        val tCount = sharedPrefs.getInt("threads", 4)
+                        val tCount = sharedPrefs.getInt("threads", 2)
                         contextPtr = llamaBridge.loadModel(modelFile.absolutePath, tCount, cSize)
                     }
                     if (contextPtr != 0L) {
@@ -169,7 +165,6 @@ fun IskrinkaChatScreen() {
         }
     }
 
-    // ... (Код для addKbFilePickerLauncher и updateKbFilePickerLauncher оставлен без изменений) ...
     val addKbFilePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
@@ -300,14 +295,12 @@ fun IskrinkaChatScreen() {
                     onValueChange = { inputText = it },
                     modifier = Modifier.weight(1f),
                     placeholder = { Text("Напиши сообщение...") },
-                    // ЗАМЕНА: contextPtr != 0L
                     enabled = !isGenerating && (isLmStudioMode || contextPtr != 0L)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
                     onClick = {
                         val userMessage = inputText
-                        // ЗАМЕНА: contextPtr != 0L
                         if (userMessage.isNotBlank() && (isLmStudioMode || contextPtr != 0L)) {
                             messages.add(ChatMessage(true, userMessage))
                             inputText = ""
@@ -346,7 +339,6 @@ fun IskrinkaChatScreen() {
                                         }
 
                                         if (isLmStudioMode) {
-                                            // Логика LM Studio остается без изменений
                                             val client = OkHttpClient.Builder()
                                                 .connectTimeout(10, TimeUnit.SECONDS)
                                                 .readTimeout(120, TimeUnit.SECONDS)
@@ -411,7 +403,6 @@ fun IskrinkaChatScreen() {
                                                 }
                                             }
                                         } else {
-                                            // ЗАМЕНА: Логика локального движка
                                             val prompt = """
 <|im_start|>system
 $finalSystemPrompt<|im_end|>
@@ -421,24 +412,30 @@ $userMessage<|im_end|>
 <|im_start|>assistant
                                             """.trimIndent()
 
-                                            // Вызываем C++ с коллбэком. Вызов блокирующий (мы в Dispatchers.IO)
+                                            // ✅ ИСПОЛЬЗУЕМ БУФЕРИЗАЦИЮ ДЛЯ UI
                                             llamaBridge.generateStream(contextPtr, prompt, 512, object : LlamaCallback {
+                                                val buffer = StringBuilder()
+                                                var lastUpdateTime = System.currentTimeMillis()
+
                                                 override fun onToken(token: String) {
-                                                    // Переключаемся на главный поток, чтобы обновить UI
-                                                    scope.launch(Dispatchers.Main) {
-                                                        val cleanToken = token
-                                                            .replace("<|im_end|>", "")
-                                                            .replace("<|im_start|>", "")
-                                                        if (cleanToken.isNotBlank()) {
-                                                            val currentMsg = messages[aiMessageIndex]
-                                                            messages[aiMessageIndex] = currentMsg.copy(
-                                                                text = currentMsg.text + cleanToken
-                                                            )
+                                                    val cleanToken = token.replace("<|im_end|>", "").replace("<|im_start|>", "")
+                                                    buffer.append(cleanToken)
+                                                    
+                                                    val currentTime = System.currentTimeMillis()
+                                                    if (currentTime - lastUpdateTime > 50) {
+                                                        val textToShow = buffer.toString()
+                                                        scope.launch(Dispatchers.Main) {
+                                                            messages[aiMessageIndex] = messages[aiMessageIndex].copy(text = textToShow)
                                                         }
+                                                        lastUpdateTime = currentTime
                                                     }
                                                 }
+                                                
                                                 override fun onComplete() {
-                                                    // Генерация завершена
+                                                    val textToShow = buffer.toString()
+                                                    scope.launch(Dispatchers.Main) {
+                                                        messages[aiMessageIndex] = messages[aiMessageIndex].copy(text = textToShow)
+                                                    }
                                                 }
                                             })
                                         }
@@ -461,7 +458,6 @@ $userMessage<|im_end|>
                             }
                         }
                     },
-                    // ЗАМЕНА: contextPtr != 0L
                     enabled = !isGenerating && (isLmStudioMode || contextPtr != 0L)
                 ) {
                     if (isGenerating)
@@ -569,7 +565,6 @@ $userMessage<|im_end|>
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
-                                    // ЗАМЕНА: Освобождаем старый контекст и загружаем новый
                                     if (contextPtr != 0L) {
                                         llamaBridge.freeModel(contextPtr)
                                         contextPtr = 0L
@@ -580,7 +575,7 @@ $userMessage<|im_end|>
                                     }
                                     statusText = "Инициализирую движок..."
                                     val cSize = contextSize.toIntOrNull() ?: 1024
-                                    val tCount = threadsCount.toIntOrNull() ?: 4
+                                    val tCount = threadsCount.toIntOrNull() ?: 2
                                     sharedPrefs.edit()
                                         .putInt("contextSize", cSize)
                                         .putInt("threads", tCount)
@@ -609,7 +604,6 @@ $userMessage<|im_end|>
         )
     }
 
-    // Блок showKbDialog остается без изменений
     if (showKbDialog) {
         val bases by produceState(initialValue = emptyList<KnowledgeBase>(), showKbDialog, refreshTrigger) {
             value = ragEngine.getAllBases()
