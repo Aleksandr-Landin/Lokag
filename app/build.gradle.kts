@@ -52,7 +52,7 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
 
     // Локальный движок
-    implementation("org.codeshipping:llama-kotlin-android:0.1.7")
+
     
     // ✅ НОВОЕ: Сетевой клиент для связи с LM Studio
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
