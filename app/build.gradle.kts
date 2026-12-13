@@ -8,7 +8,7 @@ android {
     namespace = "com.alexandr.iskrinka.app"
     compileSdk = 36
     
-    // Указываем версию NDK, которую мы скачиваем в build.yml
+    // Фиксируем версию NDK (должна совпадать с той, что ставится в build.yml)
     ndkVersion = "26.1.10909125" 
 
     defaultConfig {
@@ -18,23 +18,22 @@ android {
         versionCode = 5
         versionName = "1.4.0-LMStudio"
 
-        // Оставляем только 64-битную архитектуру для нашего движка
+        // Оставляем только 64-битную архитектуру для движка
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
 
         externalNativeBuild {
             cmake {
-                // Убрали -march отсюда, чтобы не ломать кросс-компиляцию
                 cppFlags += "-std=c++17 -fexceptions -frtti"
                 
-                // ✅ ПРАВИЛЬНЫЕ ФЛАГИ ДЛЯ LLAMA.CPP ПОД ANDROID
-                arguments += "-DGGML_NATIVE=OFF" 
-                arguments += "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod"
+                // ✅ ПРАВИЛЬНЫЕ ФЛАГИ ДЛЯ СБОРКИ БЕЗ ОШИБОК
+                arguments += "-DGGML_NATIVE=OFF"
+                arguments += "-DGGML_CPU_ARM_ARCH=armv8.6-a+i8mm+dotprod+fp16"
+                arguments += "-DGGML_CPU_KLEIDIAI=OFF" // Отключено из-за конфликта с NDK
                 arguments += "-DGGML_OPENMP=OFF"
                 arguments += "-DGGML_LLAMAFILE=OFF"
                 arguments += "-DLLAMA_OPENSSL=OFF"
-                arguments += "-DGGML_CPU_KLEIDIAI=ON"
             }
         }
     }
