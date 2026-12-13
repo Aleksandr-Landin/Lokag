@@ -7,7 +7,9 @@ plugins {
 android {
     namespace = "com.alexandr.iskrinka.app"
     compileSdk = 36
-    ndkVersion = "26.1.10909125" // ✅ Добавлено: фиксируем версию NDK
+    
+    // Указываем версию NDK, которую мы скачиваем в build.yml
+    ndkVersion = "26.1.10909125" 
 
     defaultConfig {
         applicationId = "com.alexandr.iskrinka.app"
@@ -16,23 +18,28 @@ android {
         versionCode = 5
         versionName = "1.4.0-LMStudio"
 
-        // ✅ НОВОЕ ДЛЯ C++: Оставляем только 64-битную архитектуру для нашего движка
+        // Оставляем только 64-битную архитектуру для нашего движка
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
 
-        // ✅ НОВОЕ ДЛЯ C++: Передаем магические флаги компилятору (ИСПРАВЛЕНО)
         externalNativeBuild {
             cmake {
-                cppFlags += "-std=c++17 -fexceptions -frtti -march=armv8.2-a+dotprod+fp16"
+                // Убрали -march отсюда, чтобы не ломать кросс-компиляцию
+                cppFlags += "-std=c++17 -fexceptions -frtti"
+                
+                // ✅ ПРАВИЛЬНЫЕ ФЛАГИ ДЛЯ LLAMA.CPP ПОД ANDROID
+                arguments += "-DGGML_NATIVE=OFF" 
+                arguments += "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod"
                 arguments += "-DGGML_OPENMP=OFF"
                 arguments += "-DGGML_LLAMAFILE=OFF"
+                arguments += "-DLLAMA_OPENSSL=OFF"
                 arguments += "-DGGML_CPU_KLEIDIAI=ON"
             }
         }
     }
 
-    // ✅ НОВОЕ ДЛЯ C++: Указываем путь к нашему CMakeLists.txt
+    // Указываем путь к нашему CMakeLists.txt
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
