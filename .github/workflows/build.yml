@@ -11,7 +11,7 @@ jobs:
       - name: Checkout репозитория
         uses: actions/checkout@v4
 
-      # ✅ ДОБАВЛЕНО: Скачивание исходников движка llama.cpp
+      # ✅ Скачиваем исходники движка прямо в папку проекта
       - name: Скачивание исходников llama.cpp
         run: git clone https://github.com/ggml-org/llama.cpp.git app/src/main/cpp/llama.cpp
 
@@ -26,7 +26,7 @@ jobs:
         with:
           gradle-version: '8.13'
 
-      # ✅ ОБНОВЛЕНО: Добавлена установка NDK и CMake
+      # ✅ Установка NDK (26.1...) и CMake (3.22.1)
       - name: Установка Android SDK, NDK и CMake
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null
@@ -34,6 +34,10 @@ jobs:
 
       - name: Создание local.properties
         run: echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      # ✅ Очистка старых файлов сборки (чтобы CMake не подхватил ошибки из кэша)
+      - name: Очистка кэша CMake
+        run: rm -rf app/.cxx app/build
 
       - name: Сборка APK (Debug, с автоподписью)
         run: gradle assembleDebug
