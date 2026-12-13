@@ -36,12 +36,14 @@ jobs:
       - name: Очистка кэша CMake
         run: rm -rf app/.cxx app/build
 
-      - name: Сборка APK (Debug, с автоподписью)
-        run: gradle assembleDebug
+      # ✅ СБОРКА RELEASE ВЕРСИИ
+      - name: Сборка APK (Release, с автоподписью)
+        run: gradle assembleRelease
 
+      # ✅ ПУТЬ К RELEASE APK
       - name: Загрузка APK
         uses: actions/upload-artifact@v4
         with:
-          name: Iskrinka-RAG-App
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: Iskrinka-RAG-App-Release
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
