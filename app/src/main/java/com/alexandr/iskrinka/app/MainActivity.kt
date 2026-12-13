@@ -22,17 +22,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
-import com.alexandr.iskrinka.app.rag.Chunk
 import com.alexandr.iskrinka.app.rag.KnowledgeBase
 import com.alexandr.iskrinka.app.rag.RagEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.flow.*
-import org.codeshipping.llamakotlin.LlamaConfig
-import org.codeshipping.llamakotlin.LlamaModel
 import java.io.File
 import java.util.UUID
+
+// УДАЛЕНЫ ИМПОРТЫ СТАРОЙ БИБЛИОТЕКИ
 
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -44,6 +42,25 @@ import org.json.JSONArray
 import java.util.concurrent.TimeUnit
 
 data class ChatMessage(val isUser: Boolean, val text: String)
+
+// --- НОВЫЙ МОСТ ДЛЯ C++ ДВИЖКА ---
+interface LlamaCallback {
+    fun onToken(token: String)
+    fun onComplete()
+}
+
+class LlamaBridge {
+    external fun loadModel(modelPath: String, threads: Int, contextSize: Int): Long
+    external fun generateStream(contextPtr: Long, prompt: String, maxTokens: Int, callback: LlamaCallback)
+    external fun freeModel(contextPtr: Long)
+
+    companion object {
+        init {
+            System.loadLibrary("lokagllm")
+        }
+    }
+}
+// ---------------------------------
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,6 +80,7 @@ class MainActivity : ComponentActivity() {
 fun IskrinkaChatScreen() {
     val context = LocalContext.current
     val ragEngine = remember { RagEngine(context) }
+    val llamaBridge = remember { LlamaBridge() }
 
     val messages = remember {
         mutableStateListOf(
@@ -94,11 +112,22 @@ fun IskrinkaChatScreen() {
     var threadsCount by remember { mutableStateOf("4") }
     var historyLimit by remember { mutableStateOf("6") }
 
-    var llamaModel by remember { mutableStateOf<LlamaModel?>(null) }
+    // ЗАМЕНА: Теперь храним указатель на контекст, а не объект LlamaModel
+    var contextPtr by remember { mutableLongStateOf(0L) }
+    
     val scope = rememberCoroutineScope()
     val modelFile = remember { File(context.filesDir, "iskrinka_model.gguf") }
     val sharedPrefs = remember { context.getSharedPreferences("iskrinka_prefs", Context.MODE_PRIVATE) }
     val listState = rememberLazyListState()
+
+    // Освобождаем память при закрытии экрана
+    DisposableEffect(Unit) {
+        onDispose {
+            if (contextPtr != 0L) {
+                llamaBridge.freeModel(contextPtr)
+            }
+        }
+    }
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
@@ -108,19 +137,22 @@ fun IskrinkaChatScreen() {
         contextSize = sharedPrefs.getInt("contextSize", 1024).toString()
         threadsCount = sharedPrefs.getInt("threads", 4).toString()
         historyLimit = sharedPrefs.getInt("historyLimit", 6).toString()
-        if (modelFile.exists() && llamaModel == null) {
+        
+        if (modelFile.exists() && contextPtr == 0L) {
             statusText = "Загружаю локальную модель..."
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        val config = LlamaConfig(
-                            contextSize = sharedPrefs.getInt("contextSize", 1024),
-                            threads = sharedPrefs.getInt("threads", 4)
-                        )
-                        llamaModel = LlamaModel.load(modelPath = modelFile.absolutePath, config = config)
+                        val cSize = sharedPrefs.getInt("contextSize", 1024)
+                        val tCount = sharedPrefs.getInt("threads", 4)
+                        contextPtr = llamaBridge.loadModel(modelFile.absolutePath, tCount, cSize)
                     }
-                    statusText = "Локальная модель успешно загружена!"
-                    selectedModelFileName = modelFile.name
+                    if (contextPtr != 0L) {
+                        statusText = "Локальная модель успешно загружена!"
+                        selectedModelFileName = modelFile.name
+                    } else {
+                        statusText = "Ошибка загрузки: неверный формат модели"
+                    }
                 } catch (e: Throwable) {
                     statusText = "Ошибка загрузки модели: ${e.message}"
                 }
@@ -137,6 +169,7 @@ fun IskrinkaChatScreen() {
         }
     }
 
+    // ... (Код для addKbFilePickerLauncher и updateKbFilePickerLauncher оставлен без изменений) ...
     val addKbFilePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
@@ -267,13 +300,15 @@ fun IskrinkaChatScreen() {
                     onValueChange = { inputText = it },
                     modifier = Modifier.weight(1f),
                     placeholder = { Text("Напиши сообщение...") },
-                    enabled = !isGenerating && (isLmStudioMode || llamaModel != null)
+                    // ЗАМЕНА: contextPtr != 0L
+                    enabled = !isGenerating && (isLmStudioMode || contextPtr != 0L)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
                     onClick = {
                         val userMessage = inputText
-                        if (userMessage.isNotBlank() && (isLmStudioMode || llamaModel != null)) {
+                        // ЗАМЕНА: contextPtr != 0L
+                        if (userMessage.isNotBlank() && (isLmStudioMode || contextPtr != 0L)) {
                             messages.add(ChatMessage(true, userMessage))
                             inputText = ""
                             isGenerating = true
@@ -283,7 +318,6 @@ fun IskrinkaChatScreen() {
                             scope.launch {
                                 try {
                                     val limit = sharedPrefs.getInt("historyLimit", 6).coerceAtLeast(1)
-                                    // dropLast(2): убираем текущее сообщение пользователя и пустую заглушку ИИ
                                     val historySlice = messages.dropLast(2).takeLast(limit)
                                     val historyPrompt = historySlice.joinToString("\n") { msg ->
                                         if (msg.isUser)
@@ -312,7 +346,7 @@ fun IskrinkaChatScreen() {
                                         }
 
                                         if (isLmStudioMode) {
-                                            // Добавлен таймаут на подключение, чтобы не висло бесконечно
+                                            // Логика LM Studio остается без изменений
                                             val client = OkHttpClient.Builder()
                                                 .connectTimeout(10, TimeUnit.SECONDS)
                                                 .readTimeout(120, TimeUnit.SECONDS)
@@ -340,7 +374,6 @@ fun IskrinkaChatScreen() {
                                                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
                                                 .build()
 
-                                            // execute() — блокирующий вызов; мы уже в IO-контексте
                                             client.newCall(request).execute().use { response ->
                                                 if (!response.isSuccessful) {
                                                     withContext(Dispatchers.Main) {
@@ -372,14 +405,13 @@ fun IskrinkaChatScreen() {
                                                                         }
                                                                     }
                                                                 }
-                                                            } catch (_: Exception) {
-                                                                // Игнорируем ошибки парсинга неполных чанков
-                                                            }
+                                                            } catch (_: Exception) {}
                                                         }
                                                     }
                                                 }
                                             }
                                         } else {
+                                            // ЗАМЕНА: Логика локального движка
                                             val prompt = """
 <|im_start|>system
 $finalSystemPrompt<|im_end|>
@@ -389,16 +421,15 @@ $userMessage<|im_end|>
 <|im_start|>assistant
                                             """.trimIndent()
 
-                                            val flow = llamaModel?.generateStream(prompt = prompt)
-                                            
-                                            // Безопасный вызов через let для nullable-типа
-                                            flow?.let { safeFlow ->
-                                                safeFlow.flowOn(Dispatchers.IO).collect { token ->
-                                                    val cleanToken = token
-                                                        .replace("<|im_end|>", "")
-                                                        .replace("<|im_start|>", "")
-                                                    if (cleanToken.isNotBlank()) {
-                                                        withContext(Dispatchers.Main) {
+                                            // Вызываем C++ с коллбэком. Вызов блокирующий (мы в Dispatchers.IO)
+                                            llamaBridge.generateStream(contextPtr, prompt, 512, object : LlamaCallback {
+                                                override fun onToken(token: String) {
+                                                    // Переключаемся на главный поток, чтобы обновить UI
+                                                    scope.launch(Dispatchers.Main) {
+                                                        val cleanToken = token
+                                                            .replace("<|im_end|>", "")
+                                                            .replace("<|im_start|>", "")
+                                                        if (cleanToken.isNotBlank()) {
                                                             val currentMsg = messages[aiMessageIndex]
                                                             messages[aiMessageIndex] = currentMsg.copy(
                                                                 text = currentMsg.text + cleanToken
@@ -406,7 +437,10 @@ $userMessage<|im_end|>
                                                         }
                                                     }
                                                 }
-                                            }
+                                                override fun onComplete() {
+                                                    // Генерация завершена
+                                                }
+                                            })
                                         }
                                     }
                                 } catch (e: Throwable) {
@@ -427,7 +461,8 @@ $userMessage<|im_end|>
                             }
                         }
                     },
-                    enabled = !isGenerating && (isLmStudioMode || llamaModel != null)
+                    // ЗАМЕНА: contextPtr != 0L
+                    enabled = !isGenerating && (isLmStudioMode || contextPtr != 0L)
                 ) {
                     if (isGenerating)
                         CircularProgressIndicator(
@@ -456,7 +491,6 @@ $userMessage<|im_end|>
                     )
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // ✅ ПЕРЕКЛЮЧАТЕЛЬ РЕЖИМА
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -535,7 +569,11 @@ $userMessage<|im_end|>
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
-                                    llamaModel?.close()
+                                    // ЗАМЕНА: Освобождаем старый контекст и загружаем новый
+                                    if (contextPtr != 0L) {
+                                        llamaBridge.freeModel(contextPtr)
+                                        contextPtr = 0L
+                                    }
                                     statusText = "Обновляю локальную модель..."
                                     context.contentResolver.openInputStream(uri)?.use { input ->
                                         modelFile.outputStream().use { output -> input.copyTo(output) }
@@ -548,16 +586,18 @@ $userMessage<|im_end|>
                                         .putInt("threads", tCount)
                                         .putInt("historyLimit", historyLimit.toIntOrNull() ?: 6)
                                         .apply()
-                                    llamaModel = LlamaModel.load(
-                                        modelPath = modelFile.absolutePath,
-                                        config = LlamaConfig(contextSize = cSize, threads = tCount)
-                                    )
+                                    
+                                    contextPtr = llamaBridge.loadModel(modelFile.absolutePath, tCount, cSize)
                                 }
-                                statusText = "Локальная модель успешно обновлена!"
-                                selectedModelFileName = "iskrinka_model.gguf"
+                                if (contextPtr != 0L) {
+                                    statusText = "Локальная модель успешно обновлена!"
+                                    selectedModelFileName = "iskrinka_model.gguf"
+                                } else {
+                                    statusText = "Ошибка: модель не загрузилась"
+                                }
                             } catch (e: Throwable) {
                                 statusText = "Ошибка обновления: ${e.message}"
-                                llamaModel = null
+                                contextPtr = 0L
                             }
                         }
                     }
@@ -569,6 +609,7 @@ $userMessage<|im_end|>
         )
     }
 
+    // Блок showKbDialog остается без изменений
     if (showKbDialog) {
         val bases by produceState(initialValue = emptyList<KnowledgeBase>(), showKbDialog, refreshTrigger) {
             value = ragEngine.getAllBases()
