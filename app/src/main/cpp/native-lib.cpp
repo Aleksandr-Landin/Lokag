@@ -13,8 +13,11 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_loadModel(JNIEnv *env, jobject, jstri
     const char *path = env->GetStringUTFChars(modelPath, nullptr);
     llama_backend_init();
     llama_model_params model_params = llama_model_default_params();
-    llama_model *model = llama_load_model_from_file(path, model_params);
+    
+    // ✅ ИСПРАВЛЕНО: новое имя функции
+    llama_model *model = llama_model_load_from_file(path, model_params);
     if (model == nullptr) {
+        LOGE("Failed to load model");
         env->ReleaseStringUTFChars(modelPath, path);
         return 0;
     }
@@ -23,8 +26,10 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_loadModel(JNIEnv *env, jobject, jstri
     ctx_params.n_ctx = ctxSize;
     ctx_params.n_threads = nThreads;
     ctx_params.n_batch = 512;
+    ctx_params.n_ubatch = 512;
 
-    llama_context *ctx = llama_new_context_with_model(model, ctx_params);
+    // ✅ ИСПРАВЛЕНО: используем llama_init_from_model
+    llama_context *ctx = llama_init_from_model(model, ctx_params);
     env->ReleaseStringUTFChars(modelPath, path);
     return reinterpret_cast<jlong>(ctx);
 }
@@ -34,6 +39,7 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
     if (contextPtr == 0) return;
     llama_context *ctx = reinterpret_cast<llama_context *>(contextPtr);
     const llama_model *model = llama_get_model(ctx);
+    const llama_vocab *vocab = llama_model_get_vocab(model); // ✅ ИСПРАВЛЕНО: получаем словарь
 
     const char *promptChars = env->GetStringUTFChars(prompt, nullptr);
     std::string promptStr(promptChars);
@@ -42,7 +48,8 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
     std::vector<llama_token> tokens;
     int n_max = promptStr.length() + 128;
     tokens.resize(n_max);
-    int n_tokens = llama_tokenize(model, promptStr.c_str(), promptStr.length(), tokens.data(), tokens.size(), true, true);
+    // ✅ ИСПРАВЛЕНО: передаем vocab вместо model
+    int n_tokens = llama_tokenize(vocab, promptStr.c_str(), promptStr.length(), tokens.data(), tokens.size(), true, true);
     if (n_tokens < 0) return;
     tokens.resize(n_tokens);
 
@@ -50,24 +57,28 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
     llama_sampler *smpl = llama_sampler_chain_init(sparams);
     llama_sampler_chain_add(smpl, llama_sampler_init_temp(0.7f));
     llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
-    llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.9f));
+    // ✅ ИСПРАВЛЕНО: добавлен обязательный второй аргумент (min_keep)
+    llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.9f, 1));
     llama_sampler_chain_add(smpl, llama_sampler_init_dist(1234));
 
     jclass cbClass = env->GetObjectClass(callback);
     jmethodID onTokenMethod = env->GetMethodID(cbClass, "onToken", "(Ljava/lang/String;)V");
 
     int n_pos = 0;
-    if (llama_decode(ctx, llama_batch_get_one(tokens.data(), tokens.size(), n_pos, 0)) != 0) {
+    // ✅ ИСПРАВЛЕНО: убраны лишние аргументы (n_pos, 0)
+    if (llama_decode(ctx, llama_batch_get_one(tokens.data(), tokens.size())) != 0) {
         return;
     }
     n_pos += tokens.size();
 
     for (int i = 0; i < maxTokens; i++) {
         llama_token id = llama_sampler_sample(smpl, ctx, -1);
-        if (id == llama_token_eos(model)) break;
+        // ✅ ИСПРАВЛЕНО: проверяем конец генерации через словарь
+        if (llama_vocab_is_eog(vocab, id)) break;
         
         char buf[128];
-        int n = llama_token_to_piece(model, id, buf, sizeof(buf), 0, true);
+        // ✅ ИСПРАВЛЕНО: передаем vocab
+        int n = llama_token_to_piece(vocab, id, buf, sizeof(buf), 0, true);
         if (n > 0) {
             std::string tokenStr(buf, n);
             jstring jstr = env->NewStringUTF(tokenStr.c_str());
@@ -75,7 +86,8 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
             env->DeleteLocalRef(jstr);
         }
 
-        llama_batch batch = llama_batch_get_one(&id, 1, n_pos, 0);
+        // ✅ ИСПРАВЛЕНО: упрощен вызов для одного токена
+        llama_batch batch = llama_batch_get_one(&id, 1);
         if (llama_decode(ctx, batch) != 0) break;
         n_pos++;
     }
@@ -87,6 +99,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_alexandr_iskrinka_app_LlamaBridge_freeModel(JNIEnv *, jobject, jlong contextPtr) {
     if (contextPtr != 0) {
         llama_context *ctx = reinterpret_cast<llama_context *>(contextPtr);
+        // ✅ ИСПРАВЛЕНО: контекст освобождается отдельно от модели
         llama_free(ctx);
         llama_backend_free();
     }
