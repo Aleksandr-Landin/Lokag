@@ -7,6 +7,7 @@ plugins {
 android {
     namespace = "com.alexandr.iskrinka.app"
     compileSdk = 36
+    ndkVersion = "26.1.10909125" // ✅ Добавлено: фиксируем версию NDK
 
     defaultConfig {
         applicationId = "com.alexandr.iskrinka.app"
@@ -20,12 +21,13 @@ android {
             abiFilters += listOf("arm64-v8a")
         }
 
-        // ✅ НОВОЕ ДЛЯ C++: Передаем магические флаги компилятору
+        // ✅ НОВОЕ ДЛЯ C++: Передаем магические флаги компилятору (ИСПРАВЛЕНО)
         externalNativeBuild {
             cmake {
                 cppFlags += "-std=c++17 -fexceptions -frtti -march=armv8.2-a+dotprod+fp16"
-                arguments += "-DGGML_NEON=ON"
-                arguments += "-DGGML_OPENMP=ON"
+                arguments += "-DGGML_OPENMP=OFF"
+                arguments += "-DGGML_LLAMAFILE=OFF"
+                arguments += "-DGGML_CPU_KLEIDIAI=ON"
             }
         }
     }
@@ -73,9 +75,7 @@ dependencies {
     
     implementation("androidx.documentfile:documentfile:1.0.1")
 
-    // Локальный движок (Мы его удалили, он теперь собирается через C++)
-    
-    // ✅ Сетевой клиент для связи с LM Studio
+    // Сетевой клиент для связи с LM Studio
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
