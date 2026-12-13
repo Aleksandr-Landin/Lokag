@@ -8,7 +8,6 @@ android {
     namespace = "com.alexandr.iskrinka.app"
     compileSdk = 36
     
-    // Фиксируем версию NDK (должна совпадать с той, что ставится в build.yml)
     ndkVersion = "26.1.10909125" 
 
     defaultConfig {
@@ -18,27 +17,27 @@ android {
         versionCode = 5
         versionName = "1.4.0-LMStudio"
 
-        // Оставляем только 64-битную архитектуру для движка
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
 
         externalNativeBuild {
             cmake {
-                cppFlags += "-std=c++17 -fexceptions -frtti"
+                // ✅ Добавлен флаг -O3 для максимальной оптимизации C++
+                cppFlags += "-std=c++17 -fexceptions -frtti -O3"
                 
-                // ✅ ПРАВИЛЬНЫЕ И БЕЗОПАСНЫЕ ФЛАГИ ДЛЯ СБОРКИ
-                arguments += "-DGGML_NATIVE=OFF"          // Обязательно для кросс-компиляции
-                arguments += "-DGGML_CPU_KLEIDIAI=ON"     // Оставляем, это рекомендация для Android
+                arguments += "-DGGML_NATIVE=OFF"
+                arguments += "-DGGML_CPU_KLEIDIAI=ON"
                 arguments += "-DGGML_OPENMP=OFF"
                 arguments += "-DGGML_LLAMAFILE=OFF"
                 arguments += "-DLLAMA_OPENSSL=OFF"
-                arguments += "-DLLAMA_BUILD_TESTS=OFF"    // Отключаем тесты для ускорения
+                arguments += "-DLLAMA_BUILD_TESTS=OFF"
+                // ✅ Указываем CMake собирать Release-версию
+                arguments += "-DCMAKE_BUILD_TYPE=Release"
             }
         }
     }
 
-    // Указываем путь к нашему CMakeLists.txt
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
@@ -50,6 +49,8 @@ android {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // ✅ Подписываем Release дебажным ключом, чтобы можно было установить на телефон
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
@@ -78,12 +79,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material:material-icons-extended:1.7.6")
-    
     implementation("androidx.documentfile:documentfile:1.0.1")
-
-    // Сетевой клиент для связи с LM Studio
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
