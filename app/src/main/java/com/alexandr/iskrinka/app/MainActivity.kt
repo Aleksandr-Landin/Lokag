@@ -48,7 +48,8 @@ interface LlamaCallback {
 }
 
 class LlamaBridge {
-    external fun loadModel(modelPath: String, threads: Int, contextSize: Int): Long
+    // Изменена сигнатура: добавлен nGpuLayers
+    external fun loadModel(modelPath: String, threads: Int, contextSize: Int, gpuLayers: Int): Long
     external fun generateStream(contextPtr: Long, prompt: String, maxTokens: Int, callback: LlamaCallback)
     external fun freeModel(contextPtr: Long)
 
@@ -106,8 +107,11 @@ fun IskrinkaChatScreen() {
 
     var selectedModelUri by remember { mutableStateOf<Uri?>(null) }
     var selectedModelFileName by remember { mutableStateOf("Модель не выбрана") }
-    var contextSize by remember { mutableStateOf("1024") }
-    var threadsCount by remember { mutableStateOf("2") } // ✅ По умолчанию 2 потока для G99
+    
+    // Увеличиваем потоки по умолчанию и добавляем настройку GPU
+    var contextSize by remember { mutableStateOf("2048") }
+    var threadsCount by remember { mutableStateOf("4") } 
+    var gpuLayers by remember { mutableStateOf("99") } // 99 = все слои на GPU
     var historyLimit by remember { mutableStateOf("6") }
 
     var contextPtr by remember { mutableLongStateOf(0L) }
@@ -130,8 +134,9 @@ fun IskrinkaChatScreen() {
     }
 
     fun autoLoadModel() {
-        contextSize = sharedPrefs.getInt("contextSize", 1024).toString()
-        threadsCount = sharedPrefs.getInt("threads", 2).toString()
+        contextSize = sharedPrefs.getInt("contextSize", 2048).toString()
+        threadsCount = sharedPrefs.getInt("threads", 4).toString()
+        gpuLayers = sharedPrefs.getInt("gpuLayers", 99).toString()
         historyLimit = sharedPrefs.getInt("historyLimit", 6).toString()
         
         if (modelFile.exists() && contextPtr == 0L) {
@@ -139,9 +144,10 @@ fun IskrinkaChatScreen() {
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        val cSize = sharedPrefs.getInt("contextSize", 1024)
-                        val tCount = sharedPrefs.getInt("threads", 2)
-                        contextPtr = llamaBridge.loadModel(modelFile.absolutePath, tCount, cSize)
+                        val cSize = sharedPrefs.getInt("contextSize", 2048)
+                        val tCount = sharedPrefs.getInt("threads", 4)
+                        val gLayers = sharedPrefs.getInt("gpuLayers", 99)
+                        contextPtr = llamaBridge.loadModel(modelFile.absolutePath, tCount, cSize, gLayers)
                     }
                     if (contextPtr != 0L) {
                         statusText = "Локальная модель успешно загружена!"
@@ -412,29 +418,20 @@ $userMessage<|im_end|>
 <|im_start|>assistant
                                             """.trimIndent()
 
-                                            // ✅ ИСПОЛЬЗУЕМ БУФЕРИЗАЦИЮ ДЛЯ UI
                                             llamaBridge.generateStream(contextPtr, prompt, 512, object : LlamaCallback {
                                                 val buffer = StringBuilder()
-                                                var lastUpdateTime = System.currentTimeMillis()
 
                                                 override fun onToken(token: String) {
-                                                    val cleanToken = token.replace("<|im_end|>", "").replace("<|im_start|>", "")
-                                                    buffer.append(cleanToken)
-                                                    
-                                                    val currentTime = System.currentTimeMillis()
-                                                    if (currentTime - lastUpdateTime > 50) {
-                                                        val textToShow = buffer.toString()
-                                                        scope.launch(Dispatchers.Main) {
-                                                            messages[aiMessageIndex] = messages[aiMessageIndex].copy(text = textToShow)
-                                                        }
-                                                        lastUpdateTime = currentTime
+                                                    buffer.append(token.replace("<|im_end|>", "").replace("<|im_start|>", ""))
+                                                    // Так как токены приходят пачками из C++, обновляем UI сразу
+                                                    scope.launch(Dispatchers.Main) {
+                                                        messages[aiMessageIndex] = messages[aiMessageIndex].copy(text = buffer.toString())
                                                     }
                                                 }
                                                 
                                                 override fun onComplete() {
-                                                    val textToShow = buffer.toString()
                                                     scope.launch(Dispatchers.Main) {
-                                                        messages[aiMessageIndex] = messages[aiMessageIndex].copy(text = textToShow)
+                                                        messages[aiMessageIndex] = messages[aiMessageIndex].copy(text = buffer.toString())
                                                     }
                                                 }
                                             })
@@ -528,17 +525,26 @@ $userMessage<|im_end|>
                             OutlinedTextField(
                                 value = threadsCount,
                                 onValueChange = { threadsCount = it },
-                                label = { Text("Потоки") },
+                                label = { Text("Потоки (4-6)") },
                                 modifier = Modifier.weight(1f)
                             )
                         }
                         Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = historyLimit,
-                            onValueChange = { historyLimit = it },
-                            label = { Text("Глубина памяти") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        Row {
+                            OutlinedTextField(
+                                value = gpuLayers,
+                                onValueChange = { gpuLayers = it },
+                                label = { Text("Слои GPU (0=CPU, 99=All)") },
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            OutlinedTextField(
+                                value = historyLimit,
+                                onValueChange = { historyLimit = it },
+                                label = { Text("Глубина памяти") },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                         Spacer(modifier = Modifier.height(16.dp))
                         HorizontalDivider()
                         Spacer(modifier = Modifier.height(16.dp))
@@ -574,15 +580,18 @@ $userMessage<|im_end|>
                                         modelFile.outputStream().use { output -> input.copyTo(output) }
                                     }
                                     statusText = "Инициализирую движок..."
-                                    val cSize = contextSize.toIntOrNull() ?: 1024
-                                    val tCount = threadsCount.toIntOrNull() ?: 2
+                                    val cSize = contextSize.toIntOrNull() ?: 2048
+                                    val tCount = threadsCount.toIntOrNull() ?: 4
+                                    val gLayers = gpuLayers.toIntOrNull() ?: 99
+                                    
                                     sharedPrefs.edit()
                                         .putInt("contextSize", cSize)
                                         .putInt("threads", tCount)
+                                        .putInt("gpuLayers", gLayers)
                                         .putInt("historyLimit", historyLimit.toIntOrNull() ?: 6)
                                         .apply()
                                     
-                                    contextPtr = llamaBridge.loadModel(modelFile.absolutePath, tCount, cSize)
+                                    contextPtr = llamaBridge.loadModel(modelFile.absolutePath, tCount, cSize, gLayers)
                                 }
                                 if (contextPtr != 0L) {
                                     statusText = "Локальная модель успешно обновлена!"
