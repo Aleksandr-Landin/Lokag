@@ -12,7 +12,6 @@
 struct ModelContext {
     llama_model *model;
     llama_context *ctx;
-    bool backend_initialized;
 };
 
 // Флаг для отслеживания инициализации бэкенда
@@ -43,8 +42,9 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_loadModel(
     
     // Параметры модели
     llama_model_params model_params = llama_model_default_params();
-    model_params.n_gpu_layers = nGpuLayers; // 0 = CPU only, 99 = все слои на GPU
+    model_params.n_gpu_layers = nGpuLayers;
     
+    // В новых версиях llama.cpp: llama_load_model_from_file
     llama_model *model = llama_load_model_from_file(path, model_params);
     if (model == nullptr) {
         LOGE("Failed to load model from: %s", path);
@@ -62,10 +62,12 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_loadModel(
     ctx_params.n_batch = nBatch;
     ctx_params.n_ubatch = nUBatch;
     
+    // В новых версиях: llama_new_context_with_model
     llama_context *ctx = llama_new_context_with_model(model, ctx_params);
     if (ctx == nullptr) {
         LOGE("Failed to create context");
-        llama_free_model(model);
+        // В новых версиях: llama_model_free (не llama_free_model!)
+        llama_model_free(model);
         env->ReleaseStringUTFChars(modelPath, path);
         return 0;
     }
@@ -73,7 +75,7 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_loadModel(
     env->ReleaseStringUTFChars(modelPath, path);
     
     // Сохраняем оба указателя
-    ModelContext *mc = new ModelContext{model, ctx, true};
+    ModelContext *mc = new ModelContext{model, ctx};
     LOGI("Model and context created successfully");
     return reinterpret_cast<jlong>(mc);
 }
@@ -226,12 +228,13 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_freeModel(JNIEnv *, jobject, jlong co
         }
         
         if (mc->model != nullptr) {
-            llama_free_model(mc->model);
+            // ИСПРАВЛЕНО: llama_model_free вместо llama_free_model!
+            llama_model_free(mc->model);
             LOGI("Model freed");
         }
         
         // Освобождаем бэкенд только если он был инициализирован
-        if (mc->backend_initialized && g_backend_initialized) {
+        if (g_backend_initialized) {
             llama_backend_free();
             g_backend_initialized = false;
             LOGI("Backend freed");
