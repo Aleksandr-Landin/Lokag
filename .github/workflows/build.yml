@@ -23,13 +23,20 @@ jobs:
         java-version: '17'
         distribution: 'temurin'
 
-    - name: Настроить Gradle
+    - name: Настроить Gradle с кэшированием
       uses: gradle/actions/setup-gradle@v4
       with:
         gradle-version: '8.13'
+        cache-read-only: false
+        gradle-home-cache-cleanup: true
 
-    - name: Собрать APK
-      run: gradle assembleRelease
+    - name: Собрать APK (с retry при 429)
+      run: |
+        for i in 1 2 3; do
+          gradle assembleRelease --no-daemon --stacktrace && break
+          echo "Build failed, retrying in 30 seconds... (attempt $i/3)"
+          sleep 30
+        done
 
     - name: Загрузить APK
       uses: actions/upload-artifact@v4
