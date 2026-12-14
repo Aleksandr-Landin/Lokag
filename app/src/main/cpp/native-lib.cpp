@@ -14,7 +14,6 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_loadModel(JNIEnv *env, jobject, jstri
     llama_backend_init();
     
     llama_model_params model_params = llama_model_default_params();
-    // Оффлоадим слои на GPU, если указано (99 = все слои)
     model_params.n_gpu_layers = nGpuLayers; 
     
     llama_model *model = llama_model_load_from_file(path, model_params);
@@ -27,7 +26,6 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_loadModel(JNIEnv *env, jobject, jstri
     llama_context_params ctx_params = llama_context_default_params();
     ctx_params.n_ctx = ctxSize;
     ctx_params.n_threads = nThreads;
-    // Уменьшаем батчи для мобилок, чтобы не забивать память
     ctx_params.n_batch = 256; 
     ctx_params.n_ubatch = 256;
 
@@ -60,7 +58,6 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
     }
     tokens.resize(n_tokens);
 
-    // 1. Обрабатываем промпт
     llama_batch prompt_batch = llama_batch_init(tokens.size(), 0, 1);
     for (int i = 0; i < tokens.size(); i++) {
         prompt_batch.token[i] = tokens[i];
@@ -88,14 +85,12 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
 
     int n_pos = tokens.size();
 
-    // 2. Генерация токенов (ОПТИМИЗИРОВАНО)
-    // Создаем батч для одного токена ОДИН РАЗ вне цикла
     llama_batch gen_batch = llama_batch_init(1, 0, 1);
     gen_batch.n_seq_id[0] = 1;
     gen_batch.seq_id[0][0] = 0;
     gen_batch.logits[0] = true;
 
-    std::string token_buffer; // Буфер для накопления текста перед отправкой в JNI
+    std::string token_buffer; 
     int jni_flush_counter = 0;
 
     for (int i = 0; i < maxTokens; i++) {
@@ -108,7 +103,6 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
             token_buffer += std::string(buf, n);
             jni_flush_counter++;
 
-            // Отправляем в Kotlin пачками (каждые 5 токенов или если есть пробел/знак препинания)
             if (jni_flush_counter >= 5 || token_buffer.find(' ') != std::string::npos || token_buffer.find('\n') != std::string::npos) {
                 jstring jstr = env->NewStringUTF(token_buffer.c_str());
                 env->CallVoidMethod(callback, onTokenMethod, jstr);
@@ -118,7 +112,6 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
             }
         }
 
-        // Обновляем батч и декодируем
         gen_batch.token[0] = id;
         gen_batch.pos[0] = n_pos;
 
@@ -128,7 +121,6 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
         n_pos++;
     }
 
-    // Отправляем остатки буфера
     if (!token_buffer.empty()) {
         jstring jstr = env->NewStringUTF(token_buffer.c_str());
         env->CallVoidMethod(callback, onTokenMethod, jstr);
@@ -136,8 +128,6 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
     }
 
     env->CallVoidMethod(callback, onCompleteMethod);
-
-    // Очистка ресурсов
     llama_batch_free(gen_batch);
     llama_sampler_free(smpl);
 }
