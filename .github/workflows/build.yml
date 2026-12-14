@@ -12,10 +12,10 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
-    - name: Подготовить llama.cpp (фиксированная версия b3835)
+    - name: Подготовить llama.cpp (master, поддержка Qwen3)
       run: |
         rm -rf app/src/main/cpp/llama.cpp
-        git clone --depth 1 --branch b3835 https://github.com/ggml-org/llama.cpp app/src/main/cpp/llama.cpp
+        git clone --depth 1 https://github.com/ggml-org/llama.cpp app/src/main/cpp/llama.cpp
 
     - name: Установить JDK 17
       uses: actions/setup-java@v4
@@ -28,14 +28,12 @@ jobs:
       with:
         gradle-version: '8.13'
         cache-read-only: false
-        gradle-home-cache-cleanup: true
 
     - name: Собрать APK (с retry при 429)
       run: |
         for i in 1 2 3; do
-          gradle assembleRelease --no-daemon --stacktrace && break
-          echo "Build failed, retrying in 30 seconds... (attempt $i/3)"
-          sleep 30
+          gradle assembleRelease --no-daemon && break
+          echo "Retry $i/3 через 30 сек..."; sleep 30
         done
 
     - name: Загрузить APK
