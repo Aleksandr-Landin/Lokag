@@ -14,8 +14,8 @@ android {
         applicationId = "com.alexandr.iskrinka.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.4.0-LMStudio"
+        versionCode = 6
+        versionName = "1.5.0-Optimized"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -23,7 +23,6 @@ android {
 
         externalNativeBuild {
             cmake {
-                // ✅ Добавлен флаг -O3 для максимальной оптимизации C++
                 cppFlags += "-std=c++17 -fexceptions -frtti -O3"
                 
                 arguments += "-DGGML_NATIVE=OFF"
@@ -32,8 +31,10 @@ android {
                 arguments += "-DGGML_LLAMAFILE=OFF"
                 arguments += "-DLLAMA_OPENSSL=OFF"
                 arguments += "-DLLAMA_BUILD_TESTS=OFF"
-                // ✅ Указываем CMake собирать Release-версию
                 arguments += "-DCMAKE_BUILD_TYPE=Release"
+                
+                // Включаем поддержку GPU (Vulkan)
+                arguments += "-DGGML_VULKAN=ON" 
             }
         }
     }
@@ -49,7 +50,6 @@ android {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // ✅ Подписываем Release дебажным ключом, чтобы можно было установить на телефон
             signingConfig = signingConfigs.getByName("debug")
         }
     }
