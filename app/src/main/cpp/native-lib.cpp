@@ -8,105 +8,177 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
+// Структура для хранения модели и контекста вместе
+struct ModelContext {
+    llama_model *model;
+    llama_context *ctx;
+    bool backend_initialized;
+};
+
+// Флаг для отслеживания инициализации бэкенда
+static bool g_backend_initialized = false;
+
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_alexandr_iskrinka_app_LlamaBridge_loadModel(JNIEnv *env, jobject, jstring modelPath, jint nThreads, jint ctxSize, jint nGpuLayers) {
+Java_com_alexandr_iskrinka_app_LlamaBridge_loadModel(
+    JNIEnv *env, jobject,
+    jstring modelPath,
+    jint nThreads,
+    jint ctxSize,
+    jint nGpuLayers,
+    jint nBatch,
+    jint nUBatch
+) {
     const char *path = env->GetStringUTFChars(modelPath, nullptr);
-    llama_backend_init();
-
+    
+    // Инициализируем бэкенд только один раз
+    if (!g_backend_initialized) {
+        llama_backend_init();
+        g_backend_initialized = true;
+        LOGI("Backend initialized");
+    }
+    
+    LOGI("Loading model: %s", path);
+    LOGI("Params: threads=%d, ctx=%d, gpu_layers=%d, batch=%d, ubatch=%d", 
+         nThreads, ctxSize, nGpuLayers, nBatch, nUBatch);
+    
+    // Параметры модели
     llama_model_params model_params = llama_model_default_params();
-    // nGpuLayers игнорируется, так как Vulkan отключен, но параметр оставлен для совместимости с Kotlin
-    model_params.n_gpu_layers = 0; 
-
-    llama_model *model = llama_model_load_from_file(path, model_params);
+    model_params.n_gpu_layers = nGpuLayers; // 0 = CPU only, 99 = все слои на GPU
+    
+    llama_model *model = llama_load_model_from_file(path, model_params);
     if (model == nullptr) {
-        LOGE("Failed to load model");
+        LOGE("Failed to load model from: %s", path);
         env->ReleaseStringUTFChars(modelPath, path);
         return 0;
     }
-
+    
+    LOGI("Model loaded successfully");
+    
+    // Параметры контекста
     llama_context_params ctx_params = llama_context_default_params();
     ctx_params.n_ctx = ctxSize;
     ctx_params.n_threads = nThreads;
-    ctx_params.n_batch = 256;
-    ctx_params.n_ubatch = 256;
-
-    llama_context *ctx = llama_init_from_model(model, ctx_params);
+    ctx_params.n_threads_batch = nThreads;
+    ctx_params.n_batch = nBatch;
+    ctx_params.n_ubatch = nUBatch;
+    
+    llama_context *ctx = llama_new_context_with_model(model, ctx_params);
+    if (ctx == nullptr) {
+        LOGE("Failed to create context");
+        llama_free_model(model);
+        env->ReleaseStringUTFChars(modelPath, path);
+        return 0;
+    }
+    
     env->ReleaseStringUTFChars(modelPath, path);
-    return reinterpret_cast<jlong>(ctx);
+    
+    // Сохраняем оба указателя
+    ModelContext *mc = new ModelContext{model, ctx, true};
+    LOGI("Model and context created successfully");
+    return reinterpret_cast<jlong>(mc);
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, jlong contextPtr, jstring prompt, jint maxTokens, jobject callback) {
-    if (contextPtr == 0) return;
-    llama_context *ctx = reinterpret_cast<llama_context *>(contextPtr);
-    const llama_model *model = llama_get_model(ctx);
+Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(
+    JNIEnv *env, jobject,
+    jlong contextPtr,
+    jstring prompt,
+    jint maxTokens,
+    jfloat temperature,
+    jint topK,
+    jfloat topP,
+    jobject callback
+) {
+    if (contextPtr == 0) {
+        LOGE("Invalid context pointer");
+        return;
+    }
+    
+    ModelContext *mc = reinterpret_cast<ModelContext *>(contextPtr);
+    llama_context *ctx = mc->ctx;
+    const llama_model *model = mc->model;
     const llama_vocab *vocab = llama_model_get_vocab(model);
-
+    
+    // Получаем методы callback
     jclass cbClass = env->GetObjectClass(callback);
     jmethodID onTokenMethod = env->GetMethodID(cbClass, "onToken", "(Ljava/lang/String;)V");
     jmethodID onCompleteMethod = env->GetMethodID(cbClass, "onComplete", "()V");
-
+    
     const char *promptChars = env->GetStringUTFChars(prompt, nullptr);
     std::string promptStr(promptChars);
     env->ReleaseStringUTFChars(prompt, promptChars);
-
+    
+    // Токенизация промпта
     std::vector<llama_token> tokens(promptStr.length() + 128);
-    int n_tokens = llama_tokenize(vocab, promptStr.c_str(), promptStr.length(), tokens.data(), tokens.size(), true, true);
-
+    int n_tokens = llama_tokenize(vocab, promptStr.c_str(), promptStr.length(), 
+                                   tokens.data(), tokens.size(), true, true);
     if (n_tokens < 0) {
+        LOGE("Tokenization failed");
         env->CallVoidMethod(callback, onCompleteMethod);
         return;
     }
     tokens.resize(n_tokens);
-
-    // 1. Обрабатываем промпт
+    LOGI("Prompt tokenized: %d tokens", n_tokens);
+    
+    // Обработка промпта
     llama_batch prompt_batch = llama_batch_init(tokens.size(), 0, 1);
-    for (int i = 0; i < tokens.size(); i++) {
+    for (int i = 0; i < (int)tokens.size(); i++) {
         prompt_batch.token[i] = tokens[i];
         prompt_batch.pos[i] = i;
         prompt_batch.n_seq_id[i] = 1;
         prompt_batch.seq_id[i][0] = 0;
-        prompt_batch.logits[i] = (i == tokens.size() - 1);
+        prompt_batch.logits[i] = (i == (int)tokens.size() - 1);
     }
-
-    auto sparams = llama_sampler_chain_default_params();
-    llama_sampler *smpl = llama_sampler_chain_init(sparams);
-    llama_sampler_chain_add(smpl, llama_sampler_init_temp(0.7f));
-    llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
-    llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.9f, 1));
-    llama_sampler_chain_add(smpl, llama_sampler_init_dist(1234));
-
+    
     if (llama_decode(ctx, prompt_batch) != 0) {
-        LOGE("llama_decode failed during prompt");
+        LOGE("llama_decode failed during prompt processing");
         llama_batch_free(prompt_batch);
-        llama_sampler_free(smpl);
         env->CallVoidMethod(callback, onCompleteMethod);
         return;
     }
     llama_batch_free(prompt_batch);
-
+    
     int n_pos = tokens.size();
-
-    // 2. Генерация токенов (оптимизированный батчинг JNI)
+    
+    // Инициализация сэмплера с настройками
+    llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
+    llama_sampler *smpl = llama_sampler_chain_init(sparams);
+    llama_sampler_chain_add(smpl, llama_sampler_init_top_k(topK));
+    llama_sampler_chain_add(smpl, llama_sampler_init_top_p(topP, 1));
+    llama_sampler_chain_add(smpl, llama_sampler_init_temp(temperature));
+    llama_sampler_chain_add(smpl, llama_sampler_init_dist(42));
+    
+    // Генерация токенов
     llama_batch gen_batch = llama_batch_init(1, 0, 1);
     gen_batch.n_seq_id[0] = 1;
     gen_batch.seq_id[0][0] = 0;
     gen_batch.logits[0] = true;
-
+    
     std::string token_buffer;
     int jni_flush_counter = 0;
-
+    int generated_tokens = 0;
+    
     for (int i = 0; i < maxTokens; i++) {
+        // Сэмплинг следующего токена
         llama_token id = llama_sampler_sample(smpl, ctx, -1);
-        if (llama_vocab_is_eog(vocab, id)) break;
-
+        
+        // Проверка на конец генерации
+        if (llama_vocab_is_eog(vocab, id)) {
+            LOGI("End of generation token detected");
+            break;
+        }
+        
+        // Декодирование токена в текст
         char buf[128];
         int n = llama_token_to_piece(vocab, id, buf, sizeof(buf), 0, true);
         if (n > 0) {
             token_buffer += std::string(buf, n);
             jni_flush_counter++;
-
-            if (jni_flush_counter >= 5 || token_buffer.find(' ') != std::string::npos || token_buffer.find('\n') != std::string::npos) {
+            
+            // Отправляем в UI пачками для производительности
+            if (jni_flush_counter >= 5 || 
+                token_buffer.find(' ') != std::string::npos || 
+                token_buffer.find('\n') != std::string::npos) {
                 jstring jstr = env->NewStringUTF(token_buffer.c_str());
                 env->CallVoidMethod(callback, onTokenMethod, jstr);
                 env->DeleteLocalRef(jstr);
@@ -114,23 +186,31 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
                 jni_flush_counter = 0;
             }
         }
-
+        
+        // Подготовка следующего батча
         gen_batch.token[0] = id;
         gen_batch.pos[0] = n_pos;
-
+        
         if (llama_decode(ctx, gen_batch) != 0) {
+            LOGE("llama_decode failed during generation at token %d", i);
             break;
         }
+        
         n_pos++;
+        generated_tokens++;
     }
-
+    
+    // Отправляем оставшийся буфер
     if (!token_buffer.empty()) {
         jstring jstr = env->NewStringUTF(token_buffer.c_str());
         env->CallVoidMethod(callback, onTokenMethod, jstr);
         env->DeleteLocalRef(jstr);
     }
-
+    
+    LOGI("Generation complete: %d tokens generated", generated_tokens);
+    
     env->CallVoidMethod(callback, onCompleteMethod);
+    
     llama_batch_free(gen_batch);
     llama_sampler_free(smpl);
 }
@@ -138,8 +218,25 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
 extern "C" JNIEXPORT void JNICALL
 Java_com_alexandr_iskrinka_app_LlamaBridge_freeModel(JNIEnv *, jobject, jlong contextPtr) {
     if (contextPtr != 0) {
-        llama_context *ctx = reinterpret_cast<llama_context *>(contextPtr);
-        llama_free(ctx);
-        llama_backend_free();
+        ModelContext *mc = reinterpret_cast<ModelContext *>(contextPtr);
+        
+        if (mc->ctx != nullptr) {
+            llama_free(mc->ctx);
+            LOGI("Context freed");
+        }
+        
+        if (mc->model != nullptr) {
+            llama_free_model(mc->model);
+            LOGI("Model freed");
+        }
+        
+        // Освобождаем бэкенд только если он был инициализирован
+        if (mc->backend_initialized && g_backend_initialized) {
+            llama_backend_free();
+            g_backend_initialized = false;
+            LOGI("Backend freed");
+        }
+        
+        delete mc;
     }
 }
