@@ -7,15 +7,14 @@ plugins {
 android {
     namespace = "com.alexandr.iskrinka.app"
     compileSdk = 36
-    
-    ndkVersion = "26.1.10909125" 
+    ndkVersion = "26.1.10909125"
 
     defaultConfig {
         applicationId = "com.alexandr.iskrinka.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.5.1-Optimized"
+        versionCode = 8
+        versionName = "1.5.2-VulkanFix"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -24,7 +23,7 @@ android {
         externalNativeBuild {
             cmake {
                 cppFlags += "-std=c++17 -fexceptions -frtti -O3"
-                
+
                 arguments += "-DGGML_NATIVE=OFF"
                 arguments += "-DGGML_CPU_KLEIDIAI=ON"
                 arguments += "-DGGML_OPENMP=OFF"
@@ -32,12 +31,14 @@ android {
                 arguments += "-DLLAMA_OPENSSL=OFF"
                 arguments += "-DLLAMA_BUILD_TESTS=OFF"
                 arguments += "-DCMAKE_BUILD_TYPE=Release"
-                
+
                 // Включаем поддержку GPU (Vulkan)
-                arguments += "-DGGML_VULKAN=ON" 
-                
-                // ИСПРАВЛЕНИЕ: Указываем путь к SPIRV-Headers на хосте и разрешаем поиск системных пакетов
-                arguments += "-DSPIRV-Headers_DIR=/usr/share/cmake/SPIRV-Headers"
+                arguments += "-DGGML_VULKAN=ON"
+
+                // ИСПРАВЛЕНИЕ: указываем путь к Vulkan-Headers (C++ оберткам)
+                // и разрешаем поиск в системных путях хоста (в данном случае в workspace CI)
+                arguments += "-DVulkan_INCLUDE_DIR=${project.rootDir}/vulkan-headers/include"
+                arguments += "-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH"
                 arguments += "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH"
             }
         }
