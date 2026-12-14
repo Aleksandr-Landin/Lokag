@@ -13,9 +13,3 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
     android
     log
 )
-
-# Если включен Vulkan, линкуем его
-if(GGML_VULKAN)
-    find_package(Vulkan REQUIRED)
-    target_link_libraries(${CMAKE_PROJECT_NAME} Vulkan::Vulkan)
-endif()
