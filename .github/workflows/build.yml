@@ -11,32 +11,6 @@ jobs:
       - name: Checkout репозитория
         uses: actions/checkout@v4
 
-      - name: Установка системных зависимостей (Vulkan + SPIRV)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libvulkan-dev vulkan-tools glslc spirv-headers
-
-      - name: Клонирование Vulkan-Headers (C++ обертки)
-        run: git clone https://github.com/KhronosGroup/Vulkan-Headers.git vulkan-headers
-
-      - name: Клонирование SPIRV-Headers (заголовки SPIR-V)
-        run: git clone https://github.com/KhronosGroup/SPIRV-Headers.git spirv-headers
-
-      - name: Создание минимального CMake-конфига для SPIRV-Headers
-        run: |
-          mkdir -p spirv-headers-config
-          cat > spirv-headers-config/SPIRV-HeadersConfig.cmake <<'EOF'
-          # Минимальный конфиг для использования SPIRV-Headers в llama.cpp
-          set(SPIRV-Headers_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../spirv-headers")
-          
-          if(NOT TARGET SPIRV-Headers::SPIRV-Headers)
-              add_library(SPIRV-Headers::SPIRV-Headers INTERFACE IMPORTED)
-              set_target_properties(SPIRV-Headers::SPIRV-Headers PROPERTIES
-                  INTERFACE_INCLUDE_DIRECTORIES "${SPIRV-Headers_SOURCE_DIR}/include"
-              )
-          endif()
-          EOF
-
       - name: Скачивание исходников llama.cpp
         run: git clone https://github.com/ggml-org/llama.cpp.git app/src/main/cpp/llama.cpp
 
@@ -68,6 +42,6 @@ jobs:
       - name: Загрузка APK
         uses: actions/upload-artifact@v4
         with:
-          name: Iskrinka-Optimized-App
+          name: Iskrinka-Stable-CPU
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
