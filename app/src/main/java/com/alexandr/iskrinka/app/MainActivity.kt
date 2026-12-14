@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
@@ -123,10 +125,10 @@ fun IskrinkaChatScreen() {
     var selectedModelUri by remember { mutableStateOf<Uri?>(null) }
     var selectedModelFileName by remember { mutableStateOf("Модель не выбрана") }
     
-    // Настройки нагрузки (с значениями по умолчанию)
+    // Настройки нагрузки
     var contextSize by remember { mutableStateOf("2048") }
     var threadsCount by remember { mutableStateOf("4") }
-    var gpuLayers by remember { mutableStateOf("0") } // 0 = CPU only
+    var gpuLayers by remember { mutableStateOf("0") }
     var batchSize by remember { mutableStateOf("512") }
     var microBatchSize by remember { mutableStateOf("64") }
     var historyLimit by remember { mutableStateOf("6") }
@@ -157,7 +159,6 @@ fun IskrinkaChatScreen() {
     }
     
     fun autoLoadModel() {
-        // Загружаем сохраненные настройки
         contextSize = sharedPrefs.getInt("contextSize", 2048).toString()
         threadsCount = sharedPrefs.getInt("threads", 4).toString()
         gpuLayers = sharedPrefs.getInt("gpuLayers", 0).toString()
@@ -533,7 +534,11 @@ $userMessage<|im_end|>
             onDismissRequest = { showSettingsDialog = false },
             title = { Text("Настройки ИСКрИнки") },
             text = {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
                     Text("Системный промпт:")
                     OutlinedTextField(
                         value = systemPromptInput,
