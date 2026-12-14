@@ -25,7 +25,7 @@ android {
             cmake {
                 cppFlags += "-std=c++17 -fexceptions -frtti -O3"
                 arguments += "-DGGML_NATIVE=OFF"
-                arguments += "-DGGML_CPU_KLEIDIAI=OFF"
+                
                 arguments += "-DGGML_OPENMP=OFF"
                 arguments += "-DGGML_LLAMAFILE=OFF"
                 arguments += "-DLLAMA_OPENSSL=OFF"
