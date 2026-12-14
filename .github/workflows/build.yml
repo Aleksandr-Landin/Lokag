@@ -11,6 +11,11 @@ jobs:
       - name: Checkout репозитория
         uses: actions/checkout@v4
 
+      - name: Установка Vulkan SDK (для GPU)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan-dev vulkan-tools glslc
+
       - name: Скачивание исходников llama.cpp
         run: git clone https://github.com/ggml-org/llama.cpp.git app/src/main/cpp/llama.cpp
 
@@ -36,14 +41,12 @@ jobs:
       - name: Очистка кэша CMake
         run: rm -rf app/.cxx app/build
 
-      # ✅ СБОРКА RELEASE ВЕРСИИ
       - name: Сборка APK (Release, с автоподписью)
         run: gradle assembleRelease
 
-      # ✅ ПУТЬ К RELEASE APK
       - name: Загрузка APK
         uses: actions/upload-artifact@v4
         with:
-          name: Iskrinka-RAG-App-Release
+          name: Iskrinka-Optimized-App
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
