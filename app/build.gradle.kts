@@ -6,16 +6,16 @@ plugins {
 
 android {
     namespace = "com.alexandr.iskrinka.app"
-    compileSdk = 34  // Изменено с 36 на 34 для стабильности
+    compileSdk = 34
     
     ndkVersion = "26.1.10909125"
     
     defaultConfig {
         applicationId = "com.alexandr.iskrinka.app"
         minSdk = 26
-        targetSdk = 34  // Изменено с 36 на 34
+        targetSdk = 34
         versionCode = 13
-        versionName = "1.7.0-Fixed"
+        versionName = "1.7.0"
         
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -25,7 +25,7 @@ android {
             cmake {
                 cppFlags += "-std=c++17 -fexceptions -frtti -O3"
                 arguments += "-DGGML_NATIVE=OFF"
-                arguments += "-DGGML_CPU_KLEIDIAI=OFF"  // Отключено, так как библиотека не подключена
+                arguments += "-DGGML_CPU_KLEIDIAI=OFF"
                 arguments += "-DGGML_OPENMP=OFF"
                 arguments += "-DGGML_LLAMAFILE=OFF"
                 arguments += "-DLLAMA_OPENSSL=OFF"
