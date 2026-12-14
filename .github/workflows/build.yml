@@ -11,8 +11,6 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
-      with:
-        submodules: recursive
 
     - name: Подготовить llama.cpp (фиксированная версия b3835)
       run: |
@@ -24,13 +22,14 @@ jobs:
       with:
         java-version: '17'
         distribution: 'temurin'
-        cache: gradle
 
-    - name: Выдать права на gradlew
-      run: chmod +x gradlew
+    - name: Настроить Gradle
+      uses: gradle/actions/setup-gradle@v4
+      with:
+        gradle-version: '8.13'
 
-    - name: Собрать с помощью Gradle
-      run: ./gradlew assembleRelease
+    - name: Собрать APK
+      run: gradle assembleRelease
 
     - name: Загрузить APK
       uses: actions/upload-artifact@v4
