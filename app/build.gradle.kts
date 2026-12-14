@@ -13,8 +13,8 @@ android {
         applicationId = "com.alexandr.iskrinka.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.5.3-SPIRVFix"
+        versionCode = 10
+        versionName = "1.5.4-SPIRVConfigFix"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -35,16 +35,13 @@ android {
                 // Включаем поддержку GPU (Vulkan)
                 arguments += "-DGGML_VULKAN=ON"
 
-                // Пути к Vulkan-Headers (C++ обертки)
+                // Пути к Vulkan-Headers
                 arguments += "-DVulkan_INCLUDE_DIR=${project.rootDir}/vulkan-headers/include"
                 
-                // Пути к SPIRV-Headers (заголовки SPIR-V)
-                arguments += "-DSPIRV-Headers_DIR=${project.rootDir}/spirv-headers"
-                arguments += "-DSPIRV-Headers_INCLUDE_DIR=${project.rootDir}/spirv-headers/include"
-                arguments += "-DSPIRV-Headers_INCLUDE_DIRS=${project.rootDir}/spirv-headers/include"
+                // Путь к конфигу SPIRV-Headers
+                arguments += "-DSPIRV-Headers_DIR=${project.rootDir}/spirv-headers-config"
 
-                // Разрешаем поиск пакетов и заголовков в системных путях
-                arguments += "-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH"
+                // Разрешаем поиск пакетов
                 arguments += "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH"
             }
         }
