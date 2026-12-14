@@ -30,19 +30,17 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_loadModel(
     if (!g_backend_initialized) {
         llama_backend_init();
         g_backend_initialized = true;
-        LOGI("Backend initialized");
     }
 
-    LOGI("Loading model: %s (threads=%d, ctx=%d, gpu=%d, batch=%d, ubatch=%d)",
-         path, nThreads, ctxSize, nGpuLayers, nBatch, nUBatch);
+    LOGI("Loading: %s (threads=%d ctx=%d batch=%d ubatch=%d)", path, nThreads, ctxSize, nBatch, nUBatch);
 
     llama_model_params mparams = llama_model_default_params();
-    mparams.n_gpu_layers = nGpuLayers;
+    mparams.n_gpu_layers = 0;   // CPU-only: игнорируем 99 из старых настроек
 
-    // b3835: llama_load_model_from_file
-    llama_model *model = llama_load_model_from_file(path, mparams);
+    // master API: llama_model_load_from_file
+    llama_model *model = llama_model_load_from_file(path, mparams);
     if (model == nullptr) {
-        LOGE("Failed to load model");
+        LOGE("Failed to load model (arch unsupported or file corrupt?)");
         env->ReleaseStringUTFChars(modelPath, path);
         return 0;
     }
@@ -54,13 +52,13 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_loadModel(
     cparams.n_batch = nBatch;
     cparams.n_ubatch = nUBatch;
 
-    // b3835: llama_new_context_with_model
-    llama_context *ctx = llama_new_context_with_model(model, cparams);
+    // master API: llama_init_from_model
+    llama_context *ctx = llama_init_from_model(model, cparams);
     env->ReleaseStringUTFChars(modelPath, path);
 
     if (ctx == nullptr) {
-        LOGE("Failed to create context");
-        llama_free_model(model);
+        LOGE("Failed to create context (not enough RAM?)");
+        llama_model_free(model);   // master API: llama_model_free
         return 0;
     }
 
@@ -80,14 +78,11 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(
     jfloat topP,
     jobject callback
 ) {
-    if (contextPtr == 0) {
-        LOGE("Null context");
-        return;
-    }
-
+    if (contextPtr == 0) return;
     ModelContext *mc = reinterpret_cast<ModelContext *>(contextPtr);
     llama_context *ctx = mc->ctx;
-    llama_model *model = mc->model;
+    const llama_model *model = mc->model;
+    const llama_vocab *vocab = llama_model_get_vocab(model);
 
     jclass cbClass = env->GetObjectClass(callback);
     jmethodID onTokenMethod = env->GetMethodID(cbClass, "onToken", "(Ljava/lang/String;)V");
@@ -98,18 +93,15 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(
     env->ReleaseStringUTFChars(prompt, promptChars);
 
     std::vector<llama_token> tokens(promptStr.length() + 128);
-    // b3835: llama_tokenize принимает model, а не vocab
-    int n_tokens = llama_tokenize(model, promptStr.c_str(), promptStr.length(),
+    int n_tokens = llama_tokenize(vocab, promptStr.c_str(), promptStr.length(),
                                   tokens.data(), tokens.size(), true, true);
     if (n_tokens < 0) {
-        LOGE("Tokenization failed");
         env->CallVoidMethod(callback, onCompleteMethod);
         return;
     }
     tokens.resize(n_tokens);
     LOGI("Prompt: %d tokens", n_tokens);
 
-    // Промпт-батч
     llama_batch prompt_batch = llama_batch_init(tokens.size(), 0, 1);
     for (int i = 0; i < (int)tokens.size(); i++) {
         prompt_batch.token[i] = tokens[i];
@@ -119,7 +111,6 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(
         prompt_batch.logits[i] = (i == (int)tokens.size() - 1);
     }
 
-    // Сэмплер с настраиваемыми параметрами
     llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
     llama_sampler *smpl = llama_sampler_chain_init(sparams);
     llama_sampler_chain_add(smpl, llama_sampler_init_top_k(topK));
@@ -137,7 +128,6 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(
     llama_batch_free(prompt_batch);
 
     int n_pos = tokens.size();
-
     llama_batch gen_batch = llama_batch_init(1, 0, 1);
     gen_batch.n_seq_id[0] = 1;
     gen_batch.seq_id[0][0] = 0;
@@ -145,16 +135,12 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(
 
     std::string token_buffer;
     int jni_flush_counter = 0;
-    int generated = 0;
-
     for (int i = 0; i < maxTokens; i++) {
         llama_token id = llama_sampler_sample(smpl, ctx, -1);
-
-        // b3835: llama_token_is_eog принимает model
-        if (llama_token_is_eog(model, id)) break;
+        if (llama_vocab_is_eog(vocab, id)) break;
 
         char buf[128];
-        int n = llama_token_to_piece(model, id, buf, sizeof(buf), 0, true);
+        int n = llama_token_to_piece(vocab, id, buf, sizeof(buf), 0, true);
         if (n > 0) {
             token_buffer += std::string(buf, n);
             jni_flush_counter++;
@@ -168,25 +154,16 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(
                 jni_flush_counter = 0;
             }
         }
-
         gen_batch.token[0] = id;
         gen_batch.pos[0] = n_pos;
-
-        if (llama_decode(ctx, gen_batch) != 0) {
-            LOGE("llama_decode failed at token %d", i);
-            break;
-        }
+        if (llama_decode(ctx, gen_batch) != 0) break;
         n_pos++;
-        generated++;
     }
-
     if (!token_buffer.empty()) {
         jstring jstr = env->NewStringUTF(token_buffer.c_str());
         env->CallVoidMethod(callback, onTokenMethod, jstr);
         env->DeleteLocalRef(jstr);
     }
-
-    LOGI("Generated %d tokens", generated);
     env->CallVoidMethod(callback, onCompleteMethod);
 
     llama_batch_free(gen_batch);
@@ -198,10 +175,8 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_freeModel(JNIEnv *, jobject, jlong co
     if (contextPtr != 0) {
         ModelContext *mc = reinterpret_cast<ModelContext *>(contextPtr);
         if (mc->ctx) llama_free(mc->ctx);
-        // b3835: llama_free_model (именно так!)
-        if (mc->model) llama_free_model(mc->model);
+        if (mc->model) llama_model_free(mc->model);   // master API
         delete mc;
-
         if (g_backend_initialized) {
             llama_backend_free();
             g_backend_initialized = false;
