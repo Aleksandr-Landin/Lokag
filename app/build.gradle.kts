@@ -14,8 +14,8 @@ android {
         applicationId = "com.alexandr.iskrinka.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.5.0-Optimized"
+        versionCode = 7
+        versionName = "1.5.1-Optimized"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -35,6 +35,10 @@ android {
                 
                 // Включаем поддержку GPU (Vulkan)
                 arguments += "-DGGML_VULKAN=ON" 
+                
+                // ИСПРАВЛЕНИЕ: Указываем путь к SPIRV-Headers на хосте и разрешаем поиск системных пакетов
+                arguments += "-DSPIRV-Headers_DIR=/usr/share/cmake/SPIRV-Headers"
+                arguments += "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH"
             }
         }
     }
