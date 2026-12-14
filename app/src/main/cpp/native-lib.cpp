@@ -21,44 +21,41 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_loadModel(
     jstring modelPath,
     jint nThreads,
     jint ctxSize,
-    jint nGpuLayers,
-    jint nBatch,
-    jint nUBatch
+    jint nGpuLayers
 ) {
     const char *path = env->GetStringUTFChars(modelPath, nullptr);
 
     if (!g_backend_initialized) {
         llama_backend_init();
         g_backend_initialized = true;
+        LOGI("Backend initialized");
     }
 
-    LOGI("Loading: %s (threads=%d ctx=%d batch=%d ubatch=%d)", path, nThreads, ctxSize, nBatch, nUBatch);
+    LOGI("Loading model: %s (threads=%d, ctx=%d)", path, nThreads, ctxSize);
 
-    llama_model_params mparams = llama_model_default_params();
-    mparams.n_gpu_layers = 0;   // CPU-only: игнорируем 99 из старых настроек
+    llama_model_params model_params = llama_model_default_params();
+    model_params.n_gpu_layers = 0;
 
-    // master API: llama_model_load_from_file
-    llama_model *model = llama_model_load_from_file(path, mparams);
+    llama_model *model = llama_model_load_from_file(path, model_params);
     if (model == nullptr) {
-        LOGE("Failed to load model (arch unsupported or file corrupt?)");
+        LOGE("Failed to load model");
         env->ReleaseStringUTFChars(modelPath, path);
         return 0;
     }
 
-    llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = ctxSize;
-    cparams.n_threads = nThreads;
-    cparams.n_threads_batch = nThreads;
-    cparams.n_batch = nBatch;
-    cparams.n_ubatch = nUBatch;
+    llama_context_params ctx_params = llama_context_default_params();
+    ctx_params.n_ctx = ctxSize;
+    ctx_params.n_threads = nThreads;
+    ctx_params.n_threads_batch = nThreads;
+    ctx_params.n_batch = 256;
+    ctx_params.n_ubatch = 256;
 
-    // master API: llama_init_from_model
-    llama_context *ctx = llama_init_from_model(model, cparams);
+    llama_context *ctx = llama_init_from_model(model, ctx_params);
     env->ReleaseStringUTFChars(modelPath, path);
 
     if (ctx == nullptr) {
-        LOGE("Failed to create context (not enough RAM?)");
-        llama_model_free(model);   // master API: llama_model_free
+        LOGE("Failed to create context");
+        llama_model_free(model);
         return 0;
     }
 
@@ -67,18 +64,76 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_loadModel(
     return reinterpret_cast<jlong>(mc);
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_alexandr_iskrinka_app_LlamaBridge_applyChatTemplate(
+    JNIEnv *env, jobject,
+    jlong contextPtr,
+    jstring systemPrompt,
+    jobjectArray messages,
+    jboolean addAssistantPrefix
+) {
+    if (contextPtr == 0) return env->NewStringUTF("");
+
+    ModelContext *mc = reinterpret_cast<ModelContext *>(contextPtr);
+    const llama_model *model = mc->model;
+
+    const char *systemChars = env->GetStringUTFChars(systemPrompt, nullptr);
+    std::string systemStr(systemChars);
+    env->ReleaseStringUTFChars(systemPrompt, systemChars);
+
+    int msgCount = env->GetArrayLength(messages) / 2;
+    std::vector<llama_chat_message> chat_msgs(msgCount + 1);
+
+    chat_msgs[0].role = "system";
+    chat_msgs[0].content = systemStr.c_str();
+
+    for (int i = 0; i < msgCount; i++) {
+        jstring role = (jstring)env->GetObjectArrayElement(messages, i * 2);
+        jstring content = (jstring)env->GetObjectArrayElement(messages, i * 2 + 1);
+
+        const char *roleChars = env->GetStringUTFChars(role, nullptr);
+        const char *contentChars = env->GetStringUTFChars(content, nullptr);
+
+        chat_msgs[i + 1].role = roleChars;
+        chat_msgs[i + 1].content = contentChars;
+
+        env->ReleaseStringUTFChars(role, roleChars);
+        env->ReleaseStringUTFChars(content, contentChars);
+    }
+
+    int result = llama_chat_apply_template(
+        model, nullptr,
+        chat_msgs.data(), chat_msgs.size(),
+        addAssistantPrefix,
+        nullptr, 0
+    );
+
+    if (result < 0) {
+        LOGE("Failed to apply chat template");
+        return env->NewStringUTF("");
+    }
+
+    std::vector<char> buf(result + 1);
+    llama_chat_apply_template(
+        model, nullptr,
+        chat_msgs.data(), chat_msgs.size(),
+        addAssistantPrefix,
+        buf.data(), buf.size()
+    );
+
+    return env->NewStringUTF(std::string(buf.data(), result).c_str());
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(
     JNIEnv *env, jobject,
     jlong contextPtr,
     jstring prompt,
     jint maxTokens,
-    jfloat temperature,
-    jint topK,
-    jfloat topP,
     jobject callback
 ) {
     if (contextPtr == 0) return;
+
     ModelContext *mc = reinterpret_cast<ModelContext *>(contextPtr);
     llama_context *ctx = mc->ctx;
     const llama_model *model = mc->model;
@@ -96,6 +151,7 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(
     int n_tokens = llama_tokenize(vocab, promptStr.c_str(), promptStr.length(),
                                   tokens.data(), tokens.size(), true, true);
     if (n_tokens < 0) {
+        LOGE("Tokenization failed");
         env->CallVoidMethod(callback, onCompleteMethod);
         return;
     }
@@ -113,9 +169,9 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(
 
     llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
     llama_sampler *smpl = llama_sampler_chain_init(sparams);
-    llama_sampler_chain_add(smpl, llama_sampler_init_top_k(topK));
-    llama_sampler_chain_add(smpl, llama_sampler_init_top_p(topP, 1));
-    llama_sampler_chain_add(smpl, llama_sampler_init_temp(temperature));
+    llama_sampler_chain_add(smpl, llama_sampler_init_temp(0.7f));
+    llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
+    llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.9f, 1));
     llama_sampler_chain_add(smpl, llama_sampler_init_dist(1234));
 
     if (llama_decode(ctx, prompt_batch) != 0) {
@@ -128,6 +184,7 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(
     llama_batch_free(prompt_batch);
 
     int n_pos = tokens.size();
+
     llama_batch gen_batch = llama_batch_init(1, 0, 1);
     gen_batch.n_seq_id[0] = 1;
     gen_batch.seq_id[0][0] = 0;
@@ -135,8 +192,11 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(
 
     std::string token_buffer;
     int jni_flush_counter = 0;
+    int generated = 0;
+
     for (int i = 0; i < maxTokens; i++) {
         llama_token id = llama_sampler_sample(smpl, ctx, -1);
+
         if (llama_vocab_is_eog(vocab, id)) break;
 
         char buf[128];
@@ -154,16 +214,25 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(
                 jni_flush_counter = 0;
             }
         }
+
         gen_batch.token[0] = id;
         gen_batch.pos[0] = n_pos;
-        if (llama_decode(ctx, gen_batch) != 0) break;
+
+        if (llama_decode(ctx, gen_batch) != 0) {
+            LOGE("llama_decode failed at token %d", i);
+            break;
+        }
         n_pos++;
+        generated++;
     }
+
     if (!token_buffer.empty()) {
         jstring jstr = env->NewStringUTF(token_buffer.c_str());
         env->CallVoidMethod(callback, onTokenMethod, jstr);
         env->DeleteLocalRef(jstr);
     }
+
+    LOGI("Generated %d tokens", generated);
     env->CallVoidMethod(callback, onCompleteMethod);
 
     llama_batch_free(gen_batch);
@@ -175,8 +244,9 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_freeModel(JNIEnv *, jobject, jlong co
     if (contextPtr != 0) {
         ModelContext *mc = reinterpret_cast<ModelContext *>(contextPtr);
         if (mc->ctx) llama_free(mc->ctx);
-        if (mc->model) llama_model_free(mc->model);   // master API
+        if (mc->model) llama_model_free(mc->model);
         delete mc;
+
         if (g_backend_initialized) {
             llama_backend_free();
             g_backend_initialized = false;
