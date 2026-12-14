@@ -14,7 +14,8 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_loadModel(JNIEnv *env, jobject, jstri
     llama_backend_init();
 
     llama_model_params model_params = llama_model_default_params();
-    model_params.n_gpu_layers = nGpuLayers;
+    // nGpuLayers игнорируется, так как Vulkan отключен, но параметр оставлен для совместимости с Kotlin
+    model_params.n_gpu_layers = 0; 
 
     llama_model *model = llama_model_load_from_file(path, model_params);
     if (model == nullptr) {
@@ -58,26 +59,14 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
     }
     tokens.resize(n_tokens);
 
-    // --- НОВЫЙ API: Обработка промпта ---
-    llama_batch_ext *prompt_batch = llama_batch_ext_init(ctx);
-    if (!prompt_batch) {
-        LOGE("Failed to init prompt batch");
-        env->CallVoidMethod(callback, onCompleteMethod);
-        return;
-    }
-
+    // 1. Обрабатываем промпт
+    llama_batch prompt_batch = llama_batch_init(tokens.size(), 0, 1);
     for (int i = 0; i < tokens.size(); i++) {
-        int32_t idx = llama_batch_ext_add_token(prompt_batch, 0, tokens[i]);
-        if (idx < 0) {
-            LOGE("Failed to add token to prompt batch: %d", idx);
-            llama_batch_ext_free(prompt_batch);
-            env->CallVoidMethod(callback, onCompleteMethod);
-            return;
-        }
-        llama_pos pos = i;
-        llama_batch_ext_set_pos(prompt_batch, idx, &pos);
-        // Устанавливаем logits для последнего токена, чтобы получить предсказание
-        llama_batch_ext_set_output_logits(prompt_batch, idx, (i == tokens.size() - 1));
+        prompt_batch.token[i] = tokens[i];
+        prompt_batch.pos[i] = i;
+        prompt_batch.n_seq_id[i] = 1;
+        prompt_batch.seq_id[i][0] = 0;
+        prompt_batch.logits[i] = (i == tokens.size() - 1);
     }
 
     auto sparams = llama_sampler_chain_default_params();
@@ -87,18 +76,23 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
     llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.9f, 1));
     llama_sampler_chain_add(smpl, llama_sampler_init_dist(1234));
 
-    if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, prompt_batch) != 0) {
-        LOGE("llama_process failed during prompt");
-        llama_batch_ext_free(prompt_batch);
+    if (llama_decode(ctx, prompt_batch) != 0) {
+        LOGE("llama_decode failed during prompt");
+        llama_batch_free(prompt_batch);
         llama_sampler_free(smpl);
         env->CallVoidMethod(callback, onCompleteMethod);
         return;
     }
-    llama_batch_ext_free(prompt_batch);
+    llama_batch_free(prompt_batch);
 
     int n_pos = tokens.size();
 
-    // --- НОВЫЙ API: Генерация токенов ---
+    // 2. Генерация токенов (оптимизированный батчинг JNI)
+    llama_batch gen_batch = llama_batch_init(1, 0, 1);
+    gen_batch.n_seq_id[0] = 1;
+    gen_batch.seq_id[0][0] = 0;
+    gen_batch.logits[0] = true;
+
     std::string token_buffer;
     int jni_flush_counter = 0;
 
@@ -121,24 +115,12 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
             }
         }
 
-        // Создаем батч для одного токена (можно оптимизировать, но для одного токена это нормально)
-        llama_batch_ext *gen_batch = llama_batch_ext_init(ctx);
-        if (!gen_batch) break;
+        gen_batch.token[0] = id;
+        gen_batch.pos[0] = n_pos;
 
-        int32_t idx = llama_batch_ext_add_token(gen_batch, 0, id);
-        if (idx < 0) {
-            llama_batch_ext_free(gen_batch);
+        if (llama_decode(ctx, gen_batch) != 0) {
             break;
         }
-        llama_pos pos = n_pos;
-        llama_batch_ext_set_pos(gen_batch, idx, &pos);
-        llama_batch_ext_set_output_logits(gen_batch, idx, true);
-
-        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, gen_batch) != 0) {
-            llama_batch_ext_free(gen_batch);
-            break;
-        }
-        llama_batch_ext_free(gen_batch);
         n_pos++;
     }
 
@@ -149,6 +131,7 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
     }
 
     env->CallVoidMethod(callback, onCompleteMethod);
+    llama_batch_free(gen_batch);
     llama_sampler_free(smpl);
 }
 
