@@ -29,12 +29,8 @@ jobs:
         gradle-version: '8.13'
         cache-read-only: false
 
-    - name: Собрать APK (с retry при 429)
-      run: |
-        for i in 1 2 3; do
-          gradle assembleRelease --no-daemon && break
-          echo "Retry $i/3 через 30 сек..."; sleep 30
-        done
+    - name: Собрать APK
+      run: gradle assembleRelease --no-daemon --stacktrace
 
     - name: Загрузить APK
       uses: actions/upload-artifact@v4
