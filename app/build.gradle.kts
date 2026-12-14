@@ -11,11 +11,10 @@ android {
 
     defaultConfig {
         applicationId = "com.alexandr.iskrinka.app"
-        // ВАЖНО: поднимаем minSdk до 28 для Vulkan 1.1
-        minSdk = 28 
+        minSdk = 26 // Можно вернуть 26, так как Vulkan больше не нужен
         targetSdk = 36
-        versionCode = 11
-        versionName = "1.5.5-VulkanApi28"
+        versionCode = 12
+        versionName = "1.6.0-StableCPU"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -32,21 +31,8 @@ android {
                 arguments += "-DLLAMA_OPENSSL=OFF"
                 arguments += "-DLLAMA_BUILD_TESTS=OFF"
                 arguments += "-DCMAKE_BUILD_TYPE=Release"
-
-                // Включаем поддержку GPU (Vulkan)
-                arguments += "-DGGML_VULKAN=ON"
-
-                // Явно указываем платформу для CMake
-                arguments += "-DANDROID_PLATFORM=android-28"
-
-                // Пути к Vulkan-Headers
-                arguments += "-DVulkan_INCLUDE_DIR=${project.rootDir}/vulkan-headers/include"
                 
-                // Путь к конфигу SPIRV-Headers
-                arguments += "-DSPIRV-Headers_DIR=${project.rootDir}/spirv-headers-config"
-
-                // Разрешаем поиск пакетов
-                arguments += "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH"
+                // Vulkan полностью отключен
             }
         }
     }
