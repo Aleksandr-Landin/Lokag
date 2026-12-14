@@ -16,8 +16,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libvulkan-dev vulkan-tools glslc spirv-headers
 
-      - name: Клонирование Vulkan-Headers (C++ обертки для NDK)
+      - name: Клонирование Vulkan-Headers (C++ обертки)
         run: git clone https://github.com/KhronosGroup/Vulkan-Headers.git vulkan-headers
+
+      - name: Клонирование SPIRV-Headers (заголовки SPIR-V)
+        run: git clone https://github.com/KhronosGroup/SPIRV-Headers.git spirv-headers
 
       - name: Скачивание исходников llama.cpp
         run: git clone https://github.com/ggml-org/llama.cpp.git app/src/main/cpp/llama.cpp
