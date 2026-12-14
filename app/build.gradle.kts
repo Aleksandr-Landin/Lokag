@@ -11,10 +11,11 @@ android {
 
     defaultConfig {
         applicationId = "com.alexandr.iskrinka.app"
-        minSdk = 26
+        // ВАЖНО: поднимаем minSdk до 28 для Vulkan 1.1
+        minSdk = 28 
         targetSdk = 36
-        versionCode = 10
-        versionName = "1.5.4-SPIRVConfigFix"
+        versionCode = 11
+        versionName = "1.5.5-VulkanApi28"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -34,6 +35,9 @@ android {
 
                 // Включаем поддержку GPU (Vulkan)
                 arguments += "-DGGML_VULKAN=ON"
+
+                // Явно указываем платформу для CMake
+                arguments += "-DANDROID_PLATFORM=android-28"
 
                 // Пути к Vulkan-Headers
                 arguments += "-DVulkan_INCLUDE_DIR=${project.rootDir}/vulkan-headers/include"
