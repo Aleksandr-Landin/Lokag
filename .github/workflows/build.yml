@@ -1,93 +1,55 @@
-plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
-}
+name: Manual Android APK Build
 
-android {
-    namespace = "com.alexandr.iskrinka.app"
-    compileSdk = 36
-    ndkVersion = "26.1.10909125"
+on:
+  workflow_dispatch:
 
-    defaultConfig {
-        applicationId = "com.alexandr.iskrinka.app"
-        minSdk = 26
-        targetSdk = 36
-        versionCode = 8
-        versionName = "1.5.2-VulkanFix"
+jobs:
+  build:
+    runs-on: ubuntu-latest
 
-        ndk {
-            abiFilters += listOf("arm64-v8a")
-        }
+    steps:
+      - name: Checkout репозитория
+        uses: actions/checkout@v4
 
-        externalNativeBuild {
-            cmake {
-                cppFlags += "-std=c++17 -fexceptions -frtti -O3"
+      - name: Установка системных зависимостей (Vulkan + SPIRV)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan-dev vulkan-tools glslc spirv-headers
 
-                arguments += "-DGGML_NATIVE=OFF"
-                arguments += "-DGGML_CPU_KLEIDIAI=ON"
-                arguments += "-DGGML_OPENMP=OFF"
-                arguments += "-DGGML_LLAMAFILE=OFF"
-                arguments += "-DLLAMA_OPENSSL=OFF"
-                arguments += "-DLLAMA_BUILD_TESTS=OFF"
-                arguments += "-DCMAKE_BUILD_TYPE=Release"
+      - name: Клонирование Vulkan-Headers (C++ обертки для NDK)
+        run: git clone https://github.com/KhronosGroup/Vulkan-Headers.git vulkan-headers
 
-                // Включаем поддержку GPU (Vulkan)
-                arguments += "-DGGML_VULKAN=ON"
+      - name: Скачивание исходников llama.cpp
+        run: git clone https://github.com/ggml-org/llama.cpp.git app/src/main/cpp/llama.cpp
 
-                // ИСПРАВЛЕНИЕ: указываем путь к Vulkan-Headers (C++ оберткам)
-                // и разрешаем поиск в системных путях хоста (в данном случае в workspace CI)
-                arguments += "-DVulkan_INCLUDE_DIR=${project.rootDir}/vulkan-headers/include"
-                arguments += "-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH"
-                arguments += "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH"
-            }
-        }
-    }
+      - name: Настройка JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
-    }
+      - name: Настройка Gradle 8.13
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.13'
 
-    buildTypes {
-        release {
-            isMinifyEnabled = false
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("debug")
-        }
-    }
+      - name: Установка Android SDK, NDK и CMake
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
 
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
+      - name: Создание local.properties
+        run: echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-    kotlinOptions {
-        jvmTarget = "17"
-        freeCompilerArgs = freeCompilerArgs + "-Xskip-metadata-version-check"
-    }
+      - name: Очистка кэша CMake
+        run: rm -rf app/.cxx app/build
 
-    buildFeatures {
-        compose = true
-    }
-}
+      - name: Сборка APK (Release, с автоподписью)
+        run: gradle assembleRelease
 
-dependencies {
-    implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.activity:activity-compose:1.9.3")
-    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material:material-icons-extended:1.7.6")
-    implementation("androidx.documentfile:documentfile:1.0.1")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.6.1")
-}
+      - name: Загрузка APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iskrinka-Optimized-App
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
