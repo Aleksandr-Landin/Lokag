@@ -101,8 +101,24 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_applyChatTemplate(
         env->ReleaseStringUTFChars(content, contentChars);
     }
 
+    // === ИСПРАВЛЕНО: читаем шаблон из модели отдельной функцией ===
+    const char *tmpl = llama_model_chat_template(model, nullptr);
+
+    if (tmpl == nullptr) {
+        // У модели нет шаблона — fallback на ChatML (Qwen-формат)
+        std::string out = "<|im_start|>system\n" + systemStr + "<|im_end|>\n";
+        for (int i = 1; i < (int)chat_msgs.size(); i++) {
+            out += std::string("<|im_start|>") + chat_msgs[i].role + "\n"
+                 + chat_msgs[i].content + "<|im_end|>\n";
+        }
+        if (addAssistantPrefix) out += "<|im_start|>assistant\n";
+        LOGI("No chat template in model, using ChatML fallback");
+        return env->NewStringUTF(out.c_str());
+    }
+
+    // === ИСПРАВЛЕНО: master-сигнатура — без model, первым аргументом tmpl ===
     int result = llama_chat_apply_template(
-        model, nullptr,
+        tmpl,
         chat_msgs.data(), chat_msgs.size(),
         addAssistantPrefix,
         nullptr, 0
@@ -115,7 +131,7 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_applyChatTemplate(
 
     std::vector<char> buf(result + 1);
     llama_chat_apply_template(
-        model, nullptr,
+        tmpl,
         chat_msgs.data(), chat_msgs.size(),
         addAssistantPrefix,
         buf.data(), buf.size()
