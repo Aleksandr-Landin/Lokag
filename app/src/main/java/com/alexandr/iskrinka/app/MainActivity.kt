@@ -64,7 +64,7 @@ object AppLogger {
     var file: File? = null
     private val fileLock = Any()
     private val fmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
-    
+
     fun log(msg: String) {
         val line = "${fmt.format(Date())} [K] $msg"
         buffer.add(line)
@@ -74,9 +74,9 @@ object AppLogger {
             try { file?.appendText(line + "\n") } catch (_: Exception) {}
         }
     }
-    
+
     fun snapshot(): List<String> = synchronized(buffer) { buffer.toList() }
-    
+
     fun clear() {
         buffer.clear()
         _version.value++
@@ -101,7 +101,7 @@ class LlamaBridge {
     ): String
     external fun generateStream(contextPtr: Long, prompt: String, maxTokens: Int, callback: LlamaCallback)
     external fun freeModel(contextPtr: Long)
-    
+
     companion object {
         init { System.loadLibrary("lokagllm") }
     }
@@ -113,8 +113,13 @@ class LmStudioClient(private val baseUrl: String) {
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .build()
-    
-    fun generateStream(messages: List<Pair<String, String>>, systemPrompt: String, callback: LlamaCallback) {
+
+    fun generateStream(
+        messages: List<Pair<String, String>>,
+        systemPrompt: String,
+        maxTokens: Int,
+        callback: LlamaCallback
+    ) {
         Thread {
             try {
                 val messagesArray = JSONArray()
@@ -122,30 +127,25 @@ class LmStudioClient(private val baseUrl: String) {
                 for ((role, content) in messages) {
                     messagesArray.put(JSONObject().put("role", role).put("content", content))
                 }
-                
                 val json = JSONObject().apply {
                     put("model", "local-model")
                     put("messages", messagesArray)
                     put("stream", true)
                     put("temperature", 0.7)
-                    put("max_tokens", 512)
+                    put("max_tokens", maxTokens)
                 }
-                
                 val request = Request.Builder()
                     .url("$baseUrl/chat/completions")
                     .addHeader("Content-Type", "application/json")
                     .post(json.toString().toRequestBody("application/json".toMediaType()))
                     .build()
-                
-                AppLogger.log("LM Studio: sending request to $baseUrl/chat/completions")
-                
+                AppLogger.log("LM Studio: sending request to $baseUrl/chat/completions (max_tokens=$maxTokens)")
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         AppLogger.log("LM Studio error: ${response.code}")
                         callback.onComplete()
                         return@Thread
                     }
-                    
                     val source = response.body?.source() ?: return@Thread
                     while (!source.exhausted()) {
                         val line = source.readUtf8Line() ?: break
@@ -195,7 +195,6 @@ fun IskrinkaChatScreen() {
     val messages = remember {
         mutableStateListOf(ChatMessage(false, "Привет, Сань! Я здесь. О чём поговорим или что проанализируем сегодня?"))
     }
-    
     var inputText by remember { mutableStateOf("") }
     var isGenerating by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Готова к работе") }
@@ -204,7 +203,7 @@ fun IskrinkaChatScreen() {
     var showKbDialog by remember { mutableStateOf(false) }
     var refreshTrigger by remember { mutableStateOf(0) }
     var baseToUpdateId by remember { mutableStateOf<String?>(null) }
-    
+
     // === НАСТРОЙКИ LLM ===
     var systemPromptInput by remember {
         mutableStateOf("Ты — ИСКрИНка, мой виртуальный помощник и друг. Отвечай развернуто, анализируй данные, используй структуру и таблицы, если это уместно. Будь честной, поддерживающей и внимательной к деталям.")
@@ -213,15 +212,15 @@ fun IskrinkaChatScreen() {
     var threadsCount by remember { mutableStateOf("4") }
     var gpuLayers by remember { mutableStateOf("0") }
     var historyLimit by remember { mutableStateOf("6") }
-    
+    var maxTokens by remember { mutableStateOf("1024") }
+
     // === РЕЖИМ LM STUDIO ===
     var isLmStudioMode by remember { mutableStateOf(false) }
     var lmStudioIp by remember { mutableStateOf("192.168.1.100") }
     var lmStudioPort by remember { mutableStateOf("1234") }
-    
     var selectedModelFileName by remember { mutableStateOf("Модель не выбрана") }
     var contextPtr by remember { mutableLongStateOf(0L) }
-    
+
     val scope = rememberCoroutineScope()
     val modelFile = remember { File(context.filesDir, "iskrinka_model.gguf") }
     val logsDir = remember { context.getExternalFilesDir(null) ?: context.filesDir }
@@ -229,7 +228,7 @@ fun IskrinkaChatScreen() {
     val nativeLogFile = remember { File(logsDir, "native_log.txt") }
     val sharedPrefs = remember { context.getSharedPreferences("iskrinka_prefs", Context.MODE_PRIVATE) }
     val listState = rememberLazyListState()
-    
+
     // Загрузка сохранённых настроек
     LaunchedEffect(Unit) {
         systemPromptInput = sharedPrefs.getString("systemPrompt", systemPromptInput) ?: systemPromptInput
@@ -237,10 +236,10 @@ fun IskrinkaChatScreen() {
         threadsCount = sharedPrefs.getInt("threads", 4).toString()
         gpuLayers = sharedPrefs.getInt("gpuLayers", 0).toString()
         historyLimit = sharedPrefs.getInt("historyLimit", 6).toString()
+        maxTokens = sharedPrefs.getInt("maxTokens", 1024).toString()
         isLmStudioMode = sharedPrefs.getBoolean("isLmStudioMode", false)
         lmStudioIp = sharedPrefs.getString("lmStudioIp", "192.168.1.100") ?: "192.168.1.100"
         lmStudioPort = sharedPrefs.getString("lmStudioPort", "1234") ?: "1234"
-        
         AppLogger.file = appLogFile
         AppLogger.log("App start. Logs dir: ${logsDir.absolutePath}")
         llamaBridge.initLogger(nativeLogFile.absolutePath)
@@ -251,7 +250,7 @@ fun IskrinkaChatScreen() {
             onFileName = { selectedModelFileName = it }
         )
     }
-    
+
     DisposableEffect(Unit) {
         onDispose {
             if (contextPtr != 0L) {
@@ -262,11 +261,11 @@ fun IskrinkaChatScreen() {
             llamaBridge.closeLogger()
         }
     }
-    
+
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
     }
-    
+
     // Выбор файла для RAG
     val addKbFilePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
@@ -276,20 +275,16 @@ fun IskrinkaChatScreen() {
                     val id = UUID.randomUUID().toString()
                     val ext = fileName.substringAfterLast('.', "txt").lowercase()
                     val destFile = File(context.filesDir, "rag_$id.$ext")
-                    
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         destFile.outputStream().use { output -> input.copyTo(output) }
                     }
-                    
                     if (destFile.length() == 0L) {
                         Toast.makeText(context, "Ошибка: файл пуст", Toast.LENGTH_LONG).show()
                         return@launch
                     }
-                    
                     val newBase = KnowledgeBase(id, fileName, fileName, true, 0)
                     ragEngine.saveBase(newBase)
                     val chunkCount = ragEngine.loadAndChunkBase(id, destFile)
-                    
                     if (chunkCount > 0) {
                         Toast.makeText(context, "✅ База добавлена, чанков: $chunkCount", Toast.LENGTH_LONG).show()
                     } else {
@@ -302,7 +297,7 @@ fun IskrinkaChatScreen() {
             }
         }
     }
-    
+
     // Обновление файла базы знаний
     val updateKbFilePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null && baseToUpdateId != null) {
@@ -312,11 +307,9 @@ fun IskrinkaChatScreen() {
                     val destFile = context.filesDir.listFiles()
                         ?.firstOrNull { it.name == "rag_$id" || it.name.startsWith("rag_$id.") }
                         ?: File(context.filesDir, "rag_$id.txt")
-                    
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         destFile.outputStream().use { output -> input.copyTo(output) }
                     }
-                    
                     val chunkCount = ragEngine.loadAndChunkBase(id, destFile)
                     Toast.makeText(context, "✅ База обновлена, чанков: $chunkCount", Toast.LENGTH_LONG).show()
                     refreshTrigger++
@@ -327,7 +320,7 @@ fun IskrinkaChatScreen() {
             baseToUpdateId = null
         }
     }
-    
+
     // Выбор модели
     val modelFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
@@ -360,7 +353,7 @@ fun IskrinkaChatScreen() {
             }
         }
     }
-    
+
     fun sendMessage() {
         val userText = inputText.trim()
         if (userText.isEmpty() || isGenerating) return
@@ -368,7 +361,6 @@ fun IskrinkaChatScreen() {
             Toast.makeText(context, "Модель ещё не загружена", Toast.LENGTH_SHORT).show()
             return
         }
-        
         messages.add(ChatMessage(true, userText))
         inputText = ""
         isGenerating = true
@@ -376,12 +368,14 @@ fun IskrinkaChatScreen() {
         messages.add(ChatMessage(false, ""))
         val assistantIndex = messages.lastIndex
         AppLogger.log("User message: $userText")
-        
+
+        val currentMaxTokens = maxTokens.toIntOrNull() ?: 1024
+
         scope.launch {
             try {
                 val limit = historyLimit.toIntOrNull() ?: 6
                 val historySlice = messages.dropLast(1).takeLast(limit * 2)
-                
+
                 // RAG: обогащаем промпт
                 val activeBases = ragEngine.getAllBases().filter { it.isActive }
                 val ragContext = if (activeBases.isNotEmpty()) {
@@ -394,27 +388,31 @@ fun IskrinkaChatScreen() {
                                 "\n\nОтвечай, опираясь на этот контекст. Если в контексте нет ответа, честно скажи об этом."
                     } else ""
                 } else ""
-                
+
                 val finalSystemPrompt = if (ragContext.isNotBlank()) {
                     "$systemPromptInput\n\n$ragContext"
                 } else {
                     systemPromptInput
                 }
-                
+
                 val builder = StringBuilder()
-                
+
                 if (isLmStudioMode) {
                     // Режим LM Studio
-                    AppLogger.log("LM Studio mode: sending to $lmStudioIp:$lmStudioPort")
+                    AppLogger.log("LM Studio mode: sending to $lmStudioIp:$lmStudioPort (max_tokens=$currentMaxTokens)")
                     val historyPairs = historySlice.map { msg ->
                         (if (msg.isUser) "user" else "assistant") to msg.text
                     }
                     val client = LmStudioClient("http://$lmStudioIp:$lmStudioPort/v1")
-                    client.generateStream(historyPairs, finalSystemPrompt, object : LlamaCallback {
+                    client.generateStream(historyPairs, finalSystemPrompt, currentMaxTokens, object : LlamaCallback {
                         override fun onToken(token: String) {
                             builder.append(token)
+                            val clean = builder.toString()
+                                .replace(Regex("<think>[\\s\\S]*?</think>"), "")
+                                .replace(Regex("<think>[\\s\\S]*"), "")
+                                .trim()
                             scope.launch(Dispatchers.Main) {
-                                messages[assistantIndex] = ChatMessage(false, builder.toString())
+                                messages[assistantIndex] = ChatMessage(false, clean)
                             }
                         }
                         override fun onComplete() {
@@ -434,18 +432,20 @@ fun IskrinkaChatScreen() {
                         flatMessages.add(if (msg.isUser) "user" else "assistant")
                         flatMessages.add(msg.text)
                     }
-                    
                     val prompt = withContext(Dispatchers.IO) {
                         llamaBridge.applyChatTemplate(contextPtr, finalSystemPrompt, flatMessages.toTypedArray(), true)
                     }
-                    AppLogger.log("Local model prompt (${prompt.length} chars)")
-                    
+                    AppLogger.log("Local model prompt (${prompt.length} chars, maxTokens=$currentMaxTokens)")
                     withContext(Dispatchers.IO) {
-                        llamaBridge.generateStream(contextPtr, prompt, 512, object : LlamaCallback {
+                        llamaBridge.generateStream(contextPtr, prompt, currentMaxTokens, object : LlamaCallback {
                             override fun onToken(token: String) {
                                 builder.append(token)
+                                val clean = builder.toString()
+                                    .replace(Regex("<think>[\\s\\S]*?</think>"), "")
+                                    .replace(Regex("<think>[\\s\\S]*"), "")
+                                    .trim()
                                 scope.launch(Dispatchers.Main) {
-                                    messages[assistantIndex] = ChatMessage(false, builder.toString())
+                                    messages[assistantIndex] = ChatMessage(false, clean)
                                 }
                             }
                             override fun onComplete() {
@@ -470,13 +470,12 @@ fun IskrinkaChatScreen() {
             }
         }
     }
-    
+
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
         // Верхняя панель
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Text("ИСКр\nинка\n💙", fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 18.sp)
             Spacer(modifier = Modifier.width(8.dp))
-            
             // Кнопка базы знаний
             val activeBases = ragEngine.getAllBases().filter { it.isActive }
             IconButton(onClick = {
@@ -488,7 +487,6 @@ fun IskrinkaChatScreen() {
                     fontSize = 20.sp
                 )
             }
-            
             // Кнопка очистки чата
             IconButton(onClick = {
                 if (!isGenerating) {
@@ -498,14 +496,11 @@ fun IskrinkaChatScreen() {
             }) {
                 Icon(Icons.Default.Delete, contentDescription = "Очистить")
             }
-            
             // Кнопка логов
             IconButton(onClick = { showLogDialog = true }) {
                 Icon(Icons.Default.List, contentDescription = "Логи")
             }
-            
             Spacer(modifier = Modifier.weight(1f))
-            
             // Кнопка настроек
             Button(
                 onClick = { showSettingsDialog = true },
@@ -515,11 +510,9 @@ fun IskrinkaChatScreen() {
                 Text("Настройки", color = Color.White)
             }
         }
-        
         Spacer(modifier = Modifier.height(8.dp))
         Text(statusText, color = Color(0xFF6750A4), fontSize = 14.sp)
         Spacer(modifier = Modifier.height(4.dp))
-        
         // Список сообщений
         LazyColumn(
             state = listState,
@@ -549,9 +542,7 @@ fun IskrinkaChatScreen() {
                 }
             }
         }
-        
         Spacer(modifier = Modifier.height(8.dp))
-        
         // Поле ввода
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             OutlinedTextField(
@@ -571,7 +562,7 @@ fun IskrinkaChatScreen() {
             }
         }
     }
-    
+
     // Диалог настроек
     if (showSettingsDialog) {
         AlertDialog(
@@ -584,7 +575,6 @@ fun IskrinkaChatScreen() {
                         Checkbox(checked = isLmStudioMode, onCheckedChange = { isLmStudioMode = it })
                         Text("Подключение к LM Studio (ПК)")
                     }
-                    
                     if (isLmStudioMode) {
                         OutlinedTextField(
                             value = lmStudioIp,
@@ -609,7 +599,6 @@ fun IskrinkaChatScreen() {
                         Spacer(modifier = Modifier.height(8.dp))
                         Text("⚙️ Настройки производительности:", fontWeight = FontWeight.Bold)
                         Spacer(modifier = Modifier.height(8.dp))
-                        
                         Row {
                             OutlinedTextField(
                                 value = contextSize,
@@ -625,9 +614,7 @@ fun IskrinkaChatScreen() {
                                 modifier = Modifier.weight(1f)
                             )
                         }
-                        
                         Spacer(modifier = Modifier.height(8.dp))
-                        
                         Row {
                             OutlinedTextField(
                                 value = gpuLayers,
@@ -643,18 +630,29 @@ fun IskrinkaChatScreen() {
                                 modifier = Modifier.weight(1f)
                             )
                         }
-                        
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row {
+                            OutlinedTextField(
+                                value = maxTokens,
+                                onValueChange = { maxTokens = it },
+                                label = { Text("Макс. токенов (512-4096)") },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Text(
+                            "💡 512 — быстрые ответы. 1024-2048 — развёрнутые. 4096 — для сложных задач (медленно!).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             "💡 Совет: Для слабых телефонов используй контекст 2048, 2-4 потока. Для мощных — контекст 4096+, 6-8 потоков.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        
                         HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                         Text("Локальная модель (.gguf):", fontWeight = FontWeight.Bold)
                         Spacer(modifier = Modifier.height(8.dp))
-                        
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Button(onClick = { modelFilePicker.launch("*/*") }) {
                                 Text("Выбрать файл")
@@ -663,7 +661,6 @@ fun IskrinkaChatScreen() {
                             Text(selectedModelFileName, style = MaterialTheme.typography.bodySmall, maxLines = 1)
                         }
                     }
-                    
                     Spacer(modifier = Modifier.height(16.dp))
                     Text("Системный промпт:", fontWeight = FontWeight.Bold)
                     OutlinedTextField(
@@ -683,11 +680,11 @@ fun IskrinkaChatScreen() {
                         .putInt("threads", threadsCount.toIntOrNull() ?: 4)
                         .putInt("gpuLayers", gpuLayers.toIntOrNull() ?: 0)
                         .putInt("historyLimit", historyLimit.toIntOrNull() ?: 6)
+                        .putInt("maxTokens", maxTokens.toIntOrNull() ?: 1024)
                         .putBoolean("isLmStudioMode", isLmStudioMode)
                         .putString("lmStudioIp", lmStudioIp)
                         .putString("lmStudioPort", lmStudioPort)
                         .apply()
-                    
                     if (!isLmStudioMode) {
                         // Перезагружаем модель с новыми настройками
                         scope.launch {
@@ -707,6 +704,8 @@ fun IskrinkaChatScreen() {
                                 statusText = "Ошибка перезагрузки модели"
                             }
                         }
+                    } else {
+                        statusText = "Настройки LM Studio сохранены"
                     }
                     showSettingsDialog = false
                 }) { Text("Сохранить") }
@@ -716,13 +715,12 @@ fun IskrinkaChatScreen() {
             }
         )
     }
-    
+
     // Диалог базы знаний
     if (showKbDialog) {
         val bases by produceState(initialValue = emptyList<KnowledgeBase>(), showKbDialog, refreshTrigger) {
             value = ragEngine.getAllBases()
         }
-        
         AlertDialog(
             onDismissRequest = { showKbDialog = false },
             title = { Text("📚 База знаний") },
@@ -735,7 +733,6 @@ fun IskrinkaChatScreen() {
                         Text("➕ Добавить новый файл (TXT, MD, PDF, DOCX)")
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    
                     LazyColumn {
                         items(bases) { base ->
                             Row(
@@ -780,7 +777,7 @@ fun IskrinkaChatScreen() {
             }
         )
     }
-    
+
     // Диалог логов
     if (showLogDialog) {
         LogDialog(context, appLogFile, nativeLogFile) { showLogDialog = false }
@@ -794,14 +791,14 @@ fun LogDialog(context: Context, appLogFile: File, nativeLogFile: File, onDismiss
     var logLines by remember { mutableStateOf<List<String>>(emptyList()) }
     var autoRefresh by remember { mutableStateOf(true) }
     val listState = rememberLazyListState()
-    
+
     fun refreshLogs() {
         val app = try { appLogFile.readLines().takeLast(1000) } catch (_: Exception) { emptyList() }
         val nat = try { nativeLogFile.readLines().takeLast(1000) } catch (_: Exception) { emptyList() }
         val merged = (app + nat).sortedBy { line -> line.take(12) }
         logLines = merged
     }
-    
+
     LaunchedEffect(loggerVersion) { refreshLogs() }
     LaunchedEffect(autoRefresh, logLines.size) {
         if (autoRefresh) {
@@ -814,7 +811,7 @@ fun LogDialog(context: Context, appLogFile: File, nativeLogFile: File, onDismiss
     LaunchedEffect(logLines.size) {
         if (logLines.isNotEmpty()) listState.animateScrollToItem(logLines.lastIndex)
     }
-    
+
     Dialog(onDismissRequest = onDismiss) {
         Surface(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.9f), shape = RoundedCornerShape(16.dp)) {
             Column(modifier = Modifier.padding(12.dp)) {
@@ -830,7 +827,6 @@ fun LogDialog(context: Context, appLogFile: File, nativeLogFile: File, onDismiss
                         context.startActivity(Intent.createChooser(intent, "Поделиться логами"))
                     }) { Text("Поделиться") }
                 }
-                
                 Text(
                     text = "Папка: ${appLogFile.parent}",
                     fontSize = 10.sp,
@@ -838,7 +834,6 @@ fun LogDialog(context: Context, appLogFile: File, nativeLogFile: File, onDismiss
                     fontFamily = FontFamily.Monospace
                 )
                 Spacer(modifier = Modifier.height(6.dp))
-                
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { refreshLogs() }, modifier = Modifier.height(36.dp)) {
                         Text("Обновить", fontSize = 12.sp)
@@ -861,11 +856,9 @@ fun LogDialog(context: Context, appLogFile: File, nativeLogFile: File, onDismiss
                         Text(if (autoRefresh) "Авто: ON" else "Авто: OFF", fontSize = 12.sp)
                     }
                 }
-                
                 Spacer(modifier = Modifier.height(6.dp))
                 HorizontalDivider()
                 Spacer(modifier = Modifier.height(6.dp))
-                
                 LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth()) {
                     items(logLines.size) { idx ->
                         Text(
@@ -876,7 +869,6 @@ fun LogDialog(context: Context, appLogFile: File, nativeLogFile: File, onDismiss
                         )
                     }
                 }
-                
                 Spacer(modifier = Modifier.height(6.dp))
                 Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Закрыть") }
             }
@@ -896,16 +888,13 @@ fun autoLoadModelInternal(
     val cSize = sharedPrefs.getInt("contextSize", 2048)
     val tCount = sharedPrefs.getInt("threads", 4)
     val gLayers = sharedPrefs.getInt("gpuLayers", 0)
-    
     if (!modelFile.exists()) {
         AppLogger.log("Model file does not exist: ${modelFile.absolutePath}")
         onStatus("Модель не найдена")
         return
     }
-    
     onStatus("Загружаю локальную модель...")
     AppLogger.log("autoLoadModel: path=${modelFile.absolutePath}, threads=$tCount, ctx=$cSize, gpuLayers=$gLayers, size=${modelFile.length()}")
-    
     Thread {
         try {
             val ptr = llamaBridge.loadModel(modelFile.absolutePath, tCount, cSize, gLayers)
