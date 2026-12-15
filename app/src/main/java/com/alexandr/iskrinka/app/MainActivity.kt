@@ -38,11 +38,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Collections
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 data class ChatMessage(val isUser: Boolean, val text: String)
 
@@ -64,15 +71,11 @@ object AppLogger {
             try { file?.appendText(line + "\n") } catch (_: Exception) {}
         }
     }
-
     fun snapshot(): List<String> = synchronized(buffer) { buffer.toList() }
-
     fun clear() {
         buffer.clear()
         _version.value++
-        synchronized(fileLock) {
-            try { file?.writeText("") } catch (_: Exception) {}
-        }
+        synchronized(fileLock) { try { file?.writeText("") } catch (_: Exception) {} }
     }
 }
 // ===========================================
@@ -88,20 +91,96 @@ class LlamaBridge {
     external fun closeLogger()
     external fun loadModel(modelPath: String, threads: Int, contextSize: Int, gpuLayers: Int): Long
     external fun applyChatTemplate(
-        contextPtr: Long,
-        systemPrompt: String,
-        messages: Array<String>,
-        addAssistantPrefix: Boolean
+        contextPtr: Long, systemPrompt: String, messages: Array<String>, addAssistantPrefix: Boolean
     ): String
-
     external fun generateStream(contextPtr: Long, prompt: String, maxTokens: Int, callback: LlamaCallback)
     external fun freeModel(contextPtr: Long)
 
-    companion object {
-        init { System.loadLibrary("lokagllm") }
+    companion object { init { System.loadLibrary("lokagllm") } }
+}
+
+// ===========================================
+// --- КЛИЕНТ ДЛЯ LM STUDIO (ЛОКАЛЬНАЯ СЕТЬ) ---
+class LmStudioClient(private val baseUrl: String) {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    fun generateStream(prompt: String, callback: LlamaCallback) {
+        Thread {
+            try {
+                val json = JSONObject().apply {
+                    put("model", "local-model")
+                    put("prompt", prompt)
+                    put("max_tokens", 256)
+                    put("stream", true)
+                }
+                val request = Request.Builder()
+                    .url("$baseUrl/completions")
+                    .post(json.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        AppLogger.log("LM Studio error: ${response.code}")
+                        callback.onComplete()
+                        return@Thread
+                    }
+                    val source = response.body?.source() ?: return@Thread
+                    while (!source.exhausted()) {
+                        val line = source.readUtf8Line() ?: break
+                        if (line.startsWith("data: ")) {
+                            val data = line.removePrefix("data: ").trim()
+                            if (data == "[DONE]") break
+                            try {
+                                val delta = JSONObject(data).optString("choices", "")
+                                if (delta.isNotEmpty()) {
+                                    val choices = JSONArray(delta)
+                                    val text = choices.getJSONObject(0).optString("text", "")
+                                    if (text.isNotEmpty()) callback.onToken(text)
+                                }
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    callback.onComplete()
+                }
+            } catch (e: Exception) {
+                AppLogger.log("LM Studio connection error: ${e.message}")
+                callback.onComplete()
+            }
+        }.start()
     }
 }
-// ---------------------------------
+
+// ===========================================
+// --- RAG ENGINE (УПРОЩЁННАЯ ВЕРСИЯ) ---
+class SimpleRagEngine(private val context: Context) {
+    private val chunks = mutableListOf<String>()
+
+    fun indexFile(uri: Uri) {
+        try {
+            val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: return
+            // Разбиваем на фрагменты по 500 символов
+            text.chunked(500).forEach { if (it.isNotBlank()) chunks.add(it) }
+            AppLogger.log("RAG: indexed ${chunks.size} chunks from $uri")
+        } catch (e: Exception) {
+            AppLogger.log("RAG indexing error: ${e.message}")
+        }
+    }
+
+    fun buildPrompt(query: String, userPrompt: String): String {
+        if (chunks.isEmpty()) return userPrompt
+        // Простой поиск по совпадению слов
+        val scored = chunks.map { chunk ->
+            val score = query.lowercase().split(" ").count { chunk.lowercase().contains(it) }
+            chunk to score
+        }.sortedByDescending { it.second }.take(3).map { it.first }
+
+        return "Контекст:\n${scored.joinToString("\n---\n")}\n\nВопрос: $userPrompt"
+    }
+}
+// ===========================================
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -120,68 +199,60 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun IskrinkaChatScreen() {
     val context = LocalContext.current
-    val ragEngine = remember { RagEngine(context) }
     val llamaBridge = remember { LlamaBridge() }
+    val ragEngine = remember { SimpleRagEngine(context) }
 
-    val messages = remember {
-        mutableStateListOf(
-            ChatMessage(false, "Привет, Сань! Я здесь. О чём поговорим или что проанализируем сегодня?")
-        )
-    }
-
+    val messages = remember { mutableStateListOf(ChatMessage(false, "Привет, Сань! Я здесь. О чём поговорим?")) }
     var inputText by remember { mutableStateOf("") }
     var isGenerating by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Готова к работе") }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showLogDialog by remember { mutableStateOf(false) }
+    var showKbDialog by remember { mutableStateOf(false) }
 
+    // === НАСТРОЙКИ LLM (возвращены) ===
     var systemPromptInput by remember {
         mutableStateOf(
             "Ты — ИСКрИНка, мой виртуальный помощник и друг. Отвечай развернуто, анализируй данные, используй структуру и таблицы, если это уместно. Будь честной, поддерживающей и внимательной к деталям."
         )
     }
-
-    var selectedModelFileName by remember { mutableStateOf("Модель не выбрана") }
     var contextSize by remember { mutableStateOf("2048") }
     var threadsCount by remember { mutableStateOf("4") }
-    var gpuLayers by remember { mutableStateOf("0") }
     var historyLimit by remember { mutableStateOf("6") }
 
-    var contextPtr by remember { mutableLongStateOf(0L) }
+    // === РЕЖИМ LM STUDIO (возвращён) ===
+    var isLmStudioMode by remember { mutableStateOf(false) }
+    var lmStudioIp by remember { mutableStateOf("192.168.1.100") }
+    var lmStudioPort by remember { mutableStateOf("1234") }
 
+    var contextPtr by remember { mutableLongStateOf(0L) }
     val scope = rememberCoroutineScope()
     val modelFile = remember { File(context.filesDir, "iskrinka_model.gguf") }
-
-    // Папка для логов: /storage/emulated/0/Android/data/com.alexandr.iskrinka.app/files/
     val logsDir = remember { context.getExternalFilesDir(null) ?: context.filesDir }
     val appLogFile = remember { File(logsDir, "app_log.txt") }
     val nativeLogFile = remember { File(logsDir, "native_log.txt") }
 
-    val sharedPrefs = remember {
-        context.getSharedPreferences("iskrinka_prefs", Context.MODE_PRIVATE)
-    }
+    val sharedPrefs = remember { context.getSharedPreferences("iskrinka_prefs", Context.MODE_PRIVATE) }
     val listState = rememberLazyListState()
 
-    // Инициализация логгеров и загрузка модели
+    // Загрузка сохранённых настроек
     LaunchedEffect(Unit) {
+        systemPromptInput = sharedPrefs.getString("systemPrompt", systemPromptInput) ?: systemPromptInput
+        contextSize = sharedPrefs.getInt("contextSize", 2048).toString()
+        threadsCount = sharedPrefs.getInt("threads", 4).toString()
+        historyLimit = sharedPrefs.getInt("historyLimit", 6).toString()
+        isLmStudioMode = sharedPrefs.getBoolean("isLmStudioMode", false)
+        lmStudioIp = sharedPrefs.getString("lmStudioIp", "192.168.1.100") ?: "192.168.1.100"
+        lmStudioPort = sharedPrefs.getString("lmStudioPort", "1234") ?: "1234"
+
         AppLogger.file = appLogFile
-        AppLogger.log("App start. Logs dir: ${logsDir.absolutePath}")
         llamaBridge.initLogger(nativeLogFile.absolutePath)
-        autoLoadModelInternal(
-            modelFile, llamaBridge, sharedPrefs,
-            onStatus = { statusText = it },
-            onPtr = { contextPtr = it },
-            onFileName = { selectedModelFileName = it }
-        )
+        autoLoadModel()
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            if (contextPtr != 0L) {
-                AppLogger.log("onDispose: freeing model")
-                llamaBridge.freeModel(contextPtr)
-                contextPtr = 0L
-            }
+            if (contextPtr != 0L) llamaBridge.freeModel(contextPtr)
             llamaBridge.closeLogger()
         }
     }
@@ -190,35 +261,58 @@ fun IskrinkaChatScreen() {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
     }
 
-    val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+    fun saveSettings() {
+        sharedPrefs.edit()
+            .putString("systemPrompt", systemPromptInput)
+            .putInt("contextSize", contextSize.toIntOrNull() ?: 2048)
+            .putInt("threads", threadsCount.toIntOrNull() ?: 4)
+            .putInt("historyLimit", historyLimit.toIntOrNull() ?: 6)
+            .putBoolean("isLmStudioMode", isLmStudioMode)
+            .putString("lmStudioIp", lmStudioIp)
+            .putString("lmStudioPort", lmStudioPort)
+            .apply()
+    }
+
+    fun autoLoadModel() {
+        if (modelFile.exists() && contextPtr == 0L) {
+            statusText = "Загружаю локальную модель..."
+            Thread {
+                val cSize = sharedPrefs.getInt("contextSize", 2048)
+                val tCount = sharedPrefs.getInt("threads", 4)
+                val ptr = llamaBridge.loadModel(modelFile.absolutePath, tCount, cSize, 0)
+                scope.launch(Dispatchers.Main) {
+                    contextPtr = ptr
+                    if (ptr != 0L) statusText = "Локальная модель успешно загружена!"
+                    else statusText = "Ошибка загрузки модели"
+                }
+            }.start()
+        }
+    }
+
+    // Выбор файла для RAG
+    val ragFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                try {
-                    statusText = "Копирую модель..."
-                    AppLogger.log("Importing model from $uri")
-                    withContext(Dispatchers.IO) {
-                        if (contextPtr != 0L) {
-                            llamaBridge.freeModel(contextPtr)
-                            contextPtr = 0L
-                        }
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            modelFile.outputStream().use { output -> input.copyTo(output) }
-                        }
-                    }
-                    AppLogger.log("Model file copied: ${modelFile.absolutePath} (${modelFile.length()} bytes)")
-                    statusText = "Локальная модель успешно обновлена!"
-                    selectedModelFileName = modelFile.name
+                statusText = "Индексирую документ..."
+                withContext(Dispatchers.IO) { ragEngine.indexFile(uri) }
+                statusText = "Документ добавлен в базу знаний!"
+            }
+        }
+    }
 
-                    autoLoadModelInternal(
-                        modelFile, llamaBridge, sharedPrefs,
-                        onStatus = { statusText = it },
-                        onPtr = { contextPtr = it },
-                        onFileName = { selectedModelFileName = it }
-                    )
-                } catch (e: Throwable) {
-                    statusText = "Ошибка копирования модели: ${e.message}"
-                    AppLogger.log("ERROR copying model: ${e.stackTraceToString()}")
+    // Выбор модели
+    val modelFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                statusText = "Копирую модель..."
+                withContext(Dispatchers.IO) {
+                    if (contextPtr != 0L) { llamaBridge.freeModel(contextPtr); contextPtr = 0L }
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        modelFile.outputStream().use { output -> input.copyTo(output) }
+                    }
                 }
+                statusText = "Модель обновлена!"
+                autoLoadModel()
             }
         }
     }
@@ -226,8 +320,7 @@ fun IskrinkaChatScreen() {
     fun sendMessage() {
         val userText = inputText.trim()
         if (userText.isEmpty() || isGenerating) return
-
-        if (contextPtr == 0L) {
+        if (!isLmStudioMode && contextPtr == 0L) {
             Toast.makeText(context, "Модель ещё не загружена", Toast.LENGTH_SHORT).show()
             return
         }
@@ -239,13 +332,9 @@ fun IskrinkaChatScreen() {
         messages.add(ChatMessage(false, ""))
         val assistantIndex = messages.lastIndex
 
-        AppLogger.log("User message: $userText")
-
         scope.launch {
             try {
-                val sysPrompt = systemPromptInput
                 val limit = historyLimit.toIntOrNull() ?: 6
-
                 val historySlice = messages.dropLast(1).takeLast(limit * 2)
                 val flatMessages = ArrayList<String>(historySlice.size * 2)
                 for (msg in historySlice) {
@@ -253,47 +342,51 @@ fun IskrinkaChatScreen() {
                     flatMessages.add(msg.text)
                 }
 
-                AppLogger.log("Building template: ${historySlice.size} history msgs")
-
-                val prompt = withContext(Dispatchers.IO) {
-                    llamaBridge.applyChatTemplate(
-                        contextPtr, sysPrompt, flatMessages.toTypedArray(), true
-                    )
+                // === RAG: обогащаем промпт, если есть документы ===
+                val enrichedUserText = ragEngine.buildPrompt(userText, userText)
+                if (enrichedUserText != userText) {
+                    // Заменяем последнее сообщение пользователя на обогащённое
+                    flatMessages[flatMessages.size - 1] = enrichedUserText
                 }
-                AppLogger.log("Formatted prompt (${prompt.length} chars): ${prompt.take(200)}...")
 
                 val builder = StringBuilder()
-
-                withContext(Dispatchers.IO) {
-                    llamaBridge.generateStream(
-                        contextPtr, prompt, 256,
-                        object : LlamaCallback {
-                            override fun onToken(token: String) {
-                                builder.append(token)
-                                AppLogger.log("TOKEN: '$token'")
-                                scope.launch(Dispatchers.Main) {
-                                    messages[assistantIndex] = ChatMessage(false, builder.toString())
-                                }
-                            }
-
-                            override fun onComplete() {
-                                AppLogger.log("Generation complete, total ${builder.length} chars")
-                                scope.launch(Dispatchers.Main) {
-                                    isGenerating = false
-                                    statusText = "Готова к работе"
-                                    if (builder.isEmpty()) {
-                                        messages[assistantIndex] = ChatMessage(false, "[Пустой ответ модели]")
-                                    }
-                                }
+                if (isLmStudioMode) {
+                    // === РЕЖИМ LM STUDIO ===
+                    val prompt = llamaBridge.applyChatTemplate(0, systemPromptInput, flatMessages.toTypedArray(), true)
+                    val client = LmStudioClient("http://$lmStudioIp:$lmStudioPort/v1")
+                    client.generateStream(prompt, object : LlamaCallback {
+                        override fun onToken(token: String) {
+                            builder.append(token)
+                            scope.launch(Dispatchers.Main) { messages[assistantIndex] = ChatMessage(false, builder.toString()) }
+                        }
+                        override fun onComplete() {
+                            scope.launch(Dispatchers.Main) {
+                                isGenerating = false
+                                statusText = "Готова к работе (LM Studio)"
                             }
                         }
-                    )
+                    })
+                } else {
+                    // === ЛОКАЛЬНАЯ МОДЕЛЬ ===
+                    val prompt = withContext(Dispatchers.IO) {
+                        llamaBridge.applyChatTemplate(contextPtr, systemPromptInput, flatMessages.toTypedArray(), true)
+                    }
+                    withContext(Dispatchers.IO) {
+                        llamaBridge.generateStream(contextPtr, prompt, 256, object : LlamaCallback {
+                            override fun onToken(token: String) {
+                                builder.append(token)
+                                scope.launch(Dispatchers.Main) { messages[assistantIndex] = ChatMessage(false, builder.toString()) }
+                            }
+                            override fun onComplete() {
+                                scope.launch(Dispatchers.Main) { isGenerating = false; statusText = "Готова к работе" }
+                            }
+                        })
+                    }
                 }
             } catch (e: Throwable) {
-                AppLogger.log("ERROR in sendMessage: ${e.stackTraceToString()}")
                 withContext(Dispatchers.Main) {
                     isGenerating = false
-                    statusText = "Ошибка генерации: ${e.message}"
+                    statusText = "Ошибка: ${e.message}"
                     messages[assistantIndex] = ChatMessage(false, "Ошибка: ${e.message}")
                 }
             }
@@ -301,92 +394,27 @@ fun IskrinkaChatScreen() {
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-        // Верхняя панель
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = "ИСКр\nинка\n💙",
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp,
-                lineHeight = 18.sp
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            IconButton(onClick = { filePickerLauncher.launch("*/*") }) {
-                Text("📚", fontSize = 20.sp)
-            }
-            IconButton(onClick = {
-                if (!isGenerating) {
-                    messages.clear()
-                    messages.add(ChatMessage(false, "Привет, Сань! Я здесь. О чём поговорим?"))
-                }
-            }) {
-                Icon(Icons.Default.Delete, contentDescription = "Очистить")
-            }
-            IconButton(onClick = { showLogDialog = true }) {
-                Icon(Icons.Default.List, contentDescription = "Логи")
-            }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("ИСКр\nинка\n💙", fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 18.sp)
+            IconButton(onClick = { modelFilePicker.launch("*/*") }) { Text("📚", fontSize = 20.sp) }
+            IconButton(onClick = { ragFilePicker.launch("*/*") }) { Text("📄", fontSize = 20.sp) }
+            IconButton(onClick = { showLogDialog = true }) { Icon(Icons.Default.List, contentDescription = "Логи") }
             Spacer(modifier = Modifier.weight(1f))
-            Button(
-                onClick = { showSettingsDialog = true },
-                shape = RoundedCornerShape(20.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6750A4))
-            ) {
-                Text("Настройки", color = Color.White)
-            }
+            Button(onClick = { showSettingsDialog = true }, shape = RoundedCornerShape(20.dp)) { Text("Настройки") }
         }
-
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(text = statusText, color = Color(0xFF6750A4), fontSize = 14.sp)
-        Spacer(modifier = Modifier.height(4.dp))
-
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        Text(statusText, color = Color(0xFF6750A4), fontSize = 14.sp)
+        LazyColumn(state = listState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             itemsIndexed(messages) { _, msg ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .widthIn(max = 300.dp)
-                            .background(
-                                color = if (msg.isUser) Color(0xFFEADDFF) else Color(0xFFF3EDF7),
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                            .padding(12.dp)
-                    ) {
-                        if (msg.text.isEmpty() && !msg.isUser && isGenerating) {
-                            Text("...", color = Color.Gray)
-                        } else {
-                            Text(text = msg.text, fontSize = 16.sp)
-                        }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start) {
+                    Box(modifier = Modifier.widthIn(max = 300.dp).background(if (msg.isUser) Color(0xFFEADDFF) else Color(0xFFF3EDF7), RoundedCornerShape(16.dp)).padding(12.dp)) {
+                        Text(if (msg.text.isEmpty() && isGenerating) "..." else msg.text, fontSize = 16.sp)
                     }
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            OutlinedTextField(
-                value = inputText,
-                onValueChange = { inputText = it },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("Напиши сообщение...") },
-                enabled = !isGenerating,
-                singleLine = true
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Button(
-                onClick = { sendMessage() },
-                enabled = !isGenerating && inputText.isNotBlank(),
-                shape = RoundedCornerShape(20.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6750A4))
-            ) {
-                Icon(Icons.Default.Send, contentDescription = "Отправить", tint = Color.White)
-            }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(value = inputText, onValueChange = { inputText = it }, modifier = Modifier.weight(1f), placeholder = { Text("Сообщение...") }, enabled = !isGenerating)
+            IconButton(onClick = { sendMessage() }, enabled = !isGenerating) { Icon(Icons.Default.Send, contentDescription = "Send") }
         }
     }
 
@@ -396,193 +424,61 @@ fun IskrinkaChatScreen() {
             title = { Text("Настройки") },
             text = {
                 Column {
-                    Text("Модель: $selectedModelFileName")
-                    Text("Файл: ${modelFile.absolutePath}", fontSize = 11.sp, color = Color.Gray)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(value = contextSize, onValueChange = { contextSize = it }, label = { Text("Context Size") })
-                    OutlinedTextField(value = threadsCount, onValueChange = { threadsCount = it }, label = { Text("Threads") })
-                    OutlinedTextField(value = historyLimit, onValueChange = { historyLimit = it }, label = { Text("History Limit") })
+                    Text("Режим работы:", fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = isLmStudioMode, onCheckedChange = { isLmStudioMode = it })
+                        Text("Подключение к LM Studio (ПК)")
+                    }
+                    if (isLmStudioMode) {
+                        OutlinedTextField(value = lmStudioIp, onValueChange = { lmStudioIp = it }, label = { Text("IP компьютера") })
+                        OutlinedTextField(value = lmStudioPort, onValueChange = { lmStudioPort = it }, label = { Text("Порт") })
+                    } else {
+                        OutlinedTextField(value = contextSize, onValueChange = { contextSize = it }, label = { Text("Context Size") })
+                        OutlinedTextField(value = threadsCount, onValueChange = { threadsCount = it }, label = { Text("Threads") })
+                    }
+                    OutlinedTextField(value = historyLimit, onValueChange = { historyLimit = it }, label = { Text("Лимит истории") })
+                    OutlinedTextField(value = systemPromptInput, onValueChange = { systemPromptInput = it }, label = { Text("Системный промпт") }, maxLines = 4)
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    sharedPrefs.edit()
-                        .putInt("contextSize", contextSize.toIntOrNull() ?: 2048)
-                        .putInt("threads", threadsCount.toIntOrNull() ?: 4)
-                        .putInt("historyLimit", historyLimit.toIntOrNull() ?: 6)
-                        .apply()
-                    showSettingsDialog = false
-                }) { Text("Сохранить") }
+                TextButton(onClick = { saveSettings(); showSettingsDialog = false }) { Text("Сохранить") }
             },
-            dismissButton = {
-                TextButton(onClick = { showSettingsDialog = false }) { Text("Закрыть") }
-            }
+            dismissButton = { TextButton(onClick = { showSettingsDialog = false }) { Text("Закрыть") } }
         )
     }
 
     if (showLogDialog) {
-        LogDialog(
-            context = context,
-            appLogFile = appLogFile,
-            nativeLogFile = nativeLogFile,
-            onDismiss = { showLogDialog = false }
-        )
+        LogDialog(context, appLogFile, nativeLogFile) { showLogDialog = false }
     }
 }
 
 // ============ ДИАЛОГ ЛОГОВ ============
 @Composable
-fun LogDialog(
-    context: Context,
-    appLogFile: File,
-    nativeLogFile: File,
-    onDismiss: () -> Unit
-) {
+fun LogDialog(context: Context, appLogFile: File, nativeLogFile: File, onDismiss: () -> Unit) {
     val loggerVersion by AppLogger.version.collectAsState()
     var logLines by remember { mutableStateOf<List<String>>(emptyList()) }
-    var autoRefresh by remember { mutableStateOf(true) }
     val listState = rememberLazyListState()
 
-    fun refreshLogs() {
+    fun refresh() {
         val app = try { appLogFile.readLines().takeLast(1000) } catch (_: Exception) { emptyList() }
         val nat = try { nativeLogFile.readLines().takeLast(1000) } catch (_: Exception) { emptyList() }
-        val merged = (app + nat).sortedBy { line ->
-            // Строки начинаются с "HH:mm:ss.SSS", сортируем по времени
-            line.take(12)
-        }
-        logLines = merged
+        logLines = (app + nat).sortedBy { it.take(12) }
     }
-
-    // Первичная загрузка + реакция на изменение Kotlin-логов
-    LaunchedEffect(loggerVersion) { refreshLogs() }
-
-    // Авто-обновление (чтобы видеть C++-логи в реальном времени)
-    LaunchedEffect(autoRefresh, logLines.size) {
-        if (autoRefresh) {
-            while (true) {
-                delay(700)
-                refreshLogs()
-            }
-        }
-    }
-
-    LaunchedEffect(logLines.size) {
-        if (logLines.isNotEmpty()) listState.animateScrollToItem(logLines.lastIndex)
-    }
+    LaunchedEffect(loggerVersion) { refresh() }
+    LaunchedEffect(Unit) { while (true) { delay(700); refresh() } }
+    LaunchedEffect(logLines.size) { if (logLines.isNotEmpty()) listState.animateScrollToItem(logLines.lastIndex) }
 
     Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.9f),
-            shape = RoundedCornerShape(16.dp)
-        ) {
+        Surface(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.9f), shape = RoundedCornerShape(16.dp)) {
             Column(modifier = Modifier.padding(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Логи", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Spacer(modifier = Modifier.weight(1f))
-                    TextButton(onClick = {
-                        val all = logLines.joinToString("\n")
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, all)
-                        }
-                        context.startActivity(Intent.createChooser(intent, "Поделиться логами"))
-                    }) { Text("Поделиться") }
+                Text("Логи", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text("Папка: ${appLogFile.parent}", fontSize = 10.sp, color = Color.Gray, fontFamily = FontFamily.Monospace)
+                Spacer(Modifier.height(6.dp))
+                LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
+                    items(logLines.size) { idx -> Text(logLines[idx], fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
                 }
-                Text(
-                    text = "Папка: ${appLogFile.parent}",
-                    fontSize = 10.sp,
-                    color = Color.Gray,
-                    fontFamily = FontFamily.Monospace
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { refreshLogs() }, modifier = Modifier.height(36.dp)) {
-                        Text("Обновить", fontSize = 12.sp)
-                    }
-                    Button(
-                        onClick = {
-                            AppLogger.clear()
-                            nativeLogFile.writeText("")
-                            refreshLogs()
-                        },
-                        modifier = Modifier.height(36.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E))
-                    ) {
-                        Text("Очистить", fontSize = 12.sp)
-                    }
-                    OutlinedButton(
-                        onClick = { autoRefresh = !autoRefresh },
-                        modifier = Modifier.height(36.dp)
-                    ) {
-                        Text(if (autoRefresh) "Авто: ON" else "Авто: OFF", fontSize = 12.sp)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-                HorizontalDivider()
-                Spacer(modifier = Modifier.height(6.dp))
-
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                ) {
-                    items(logLines.size) { idx ->
-                        Text(
-                            text = logLines[idx],
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
-                            lineHeight = 13.sp
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-                Button(
-                    onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Закрыть") }
+                Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Закрыть") }
             }
         }
     }
-}
-
-// ============ ВЫНЕСЕННАЯ ФУНКЦИЯ ЗАГРУЗКИ МОДЕЛИ ============
-fun autoLoadModelInternal(
-    modelFile: File,
-    llamaBridge: LlamaBridge,
-    sharedPrefs: android.content.SharedPreferences,
-    onStatus: (String) -> Unit,
-    onPtr: (Long) -> Unit,
-    onFileName: (String) -> Unit
-) {
-    val cSize = sharedPrefs.getInt("contextSize", 2048)
-    val tCount = sharedPrefs.getInt("threads", 4)
-    val gLayers = 0
-
-    if (!modelFile.exists()) {
-        AppLogger.log("Model file does not exist: ${modelFile.absolutePath}")
-        onStatus("Модель не найдена")
-        return
-    }
-
-    onStatus("Загружаю локальную модель...")
-    AppLogger.log("autoLoadModel: path=${modelFile.absolutePath}, threads=$tCount, ctx=$cSize, size=${modelFile.length()}")
-
-    Thread {
-        try {
-            val ptr = llamaBridge.loadModel(modelFile.absolutePath, tCount, cSize, gLayers)
-            AppLogger.log("loadModel returned ptr=$ptr")
-            if (ptr != 0L) {
-                onPtr(ptr)
-                onStatus("Локальная модель успешно загружена!")
-                onFileName(modelFile.name)
-            } else {
-                onStatus("Ошибка загрузки: неверный формат модели")
-            }
-        } catch (e: Throwable) {
-            AppLogger.log("ERROR in autoLoadModel: ${e.stackTraceToString()}")
-            onStatus("Ошибка загрузки модели: ${e.message}")
-        }
-    }.start()
 }
