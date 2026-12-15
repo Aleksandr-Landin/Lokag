@@ -11,137 +11,6 @@
 
 #define LOG_TAG "LlamaJNI"
 
-// Файловый логгер
-static FILE *g_log_file = nullptr;
-static std::mutex g_log_mutex;
-
-static void log_line(const char *level, const char *fmt, ...) {
-    char buf[4096];
-    va_list args;
-    va_start(args, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, args);
-    va_end(args);
-    int prio = (level[0] == 'E') ? ANDROID_LOG_ERROR : ANDROID_LOG_INFO;
-    __android_log_print(prio, LOG_TAG, "%s", buf);
-    std::lock_guard<std::mutex> lock(g_log_mutex);
-    if (g_log_file) {
-        struct timeval tv;
-        gettimeofday(&tv, nullptr);
-        struct tm *t = localtime(&tv.tv_sec);
-        char tb[16];
-        strftime(tb, sizeof(tb), "%H:%M:%S", t);
-        fprintf(g_log_file, "%s.%03ld [%s] %s\n", tb, (long)(tv.tv_usec / 1000), level, buf);
-        fflush(g_log_file);
-    }
-}
-#define LOGI(fmt, ...) log_line("I", fmt, ##__VA_ARGS__)
-#define LOGE(fmt, ...) log_line("E", fmt, ##__VA_ARGS__)
-
-struct ModelContext {
-    llama_model *model;
-    llama_context *ctx;
-    int n_ctx;
-};
-static bool g_backend_initialized = false;
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_alexandr_iskrinka_app_LlamaBridge_initLogger(JNIEnv *env, jobject, jstring path) {
-    const char *p = env->GetStringUTFChars(path, nullptr);
-    std::lock_guard<std::mutex> lock(g_log_mutex);
-    if (g_log_file) { fclose(g_log_file); g_log_file = nullptr; }
-    if (p) {
-        g_log_file = fopen(p, "a");
-        env->ReleaseStringUTFChars(path, p);
-        if (g_log_file) {
-            fprintf(g_log_file, "=== SESSION START ===\n");
-            fflush(g_log_file);
-        }
-    }
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_alexandr_iskrinka_app_LlamaBridge_closeLogger(JNIEnv *, jobject) {
-    std::lock_guard<std::mutex> lock(g_log_mutex);
-    if (g_log_file) { fclose(g_log_file); g_log_file = nullptr; }
-}
-
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_alexandr_iskrinka_app_LlamaBridge_loadModel(JNIEnv *env, jobject, jstring modelPath, jint nThreads, jint ctxSize, jint nGpuLayers) {
-    const char *path = env->GetStringUTFChars(modelPath, nullptr);
-    if (!g_backend_initialized) {
-        llama_backend_init();
-        g_backend_initialized = true;
-        LOGI("Backend initialized");
-    }
-    LOGI("Loading model: %s (threads=%d, ctx=%d, gpuLayers=%d)", path, nThreads, ctxSize, nGpuLayers);
-    llama_model_params model_params = llama_model_default_params();
-    model_params.n_gpu_layers = nGpuLayers; // Используем значение из настроек
-    llama_model *model = llama_model_load_from_file(path, model_params);
-    env->ReleaseStringUTFChars(modelPath, path);
-    if (model == nullptr) { LOGE("Failed to load model"); return 0; }
-    
-    llama_context_params ctx_params = llama_context_default_params();
-    ctx_params.n_ctx = ctxSize;
-    ctx_params.n_threads = nThreads;
-    ctx_params.n_threads_batch = nThreads;
-    ctx_params.n_batch = 256;
-    ctx_params.n_ubatch = 256;
-    llama_context *ctx = llama_init_from_model(model, ctx_params);
-    if (ctx == nullptr) { LOGE("Failed to create context"); llama_model_free(model); return 0; }
-    
-    ModelContext *mc = new ModelContext{model, ctx, ctxSize};
-    LOGI("Model loaded OK");
-    return reinterpret_cast<jlong>(mc);
-}
-
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_alexandr_iskrinka_app_LlamaBridge_applyChatTemplate(JNIEnv *env, jobject, jlong contextPtr, jstring systemPrompt, jobjectArray messages, jboolean addAssistantPrefix) {
-    if (contextPtr == 0) return env->NewStringUTF("");
-    ModelContext *mc = reinterpret_cast<ModelContext *>(contextPtr);
-    const llama_model *model = mc->model;
-    const char *systemChars = env->GetStringUTFChars(systemPrompt, nullptr);
-    std::string systemStr(systemChars);
-    env->ReleaseStringUTFChars(systemPrompt, systemChars);
-    
-    int msgCount = env->GetArrayLength(messages) / 2;
-    std::vector<llama_chat_message> chat_msgs(msgCount + 1);
-    chat_msgs[0].role = "system";
-    chat_msgs[0].content = systemStr.c_str();
-    for (int i = 0; i < msgCount; i++) {
-        jstring role = (jstring)env->GetObjectArrayElement(messages, i * 2);
-        jstring content = (jstring)env->GetObjectArrayElement(messages, i * 2 + 1);
-        const char *roleChars = env->GetStringUTFChars(role, nullptr);
-        const char *contentChars = env->GetStringUTFChars(content, nullptr);
-        chat_msgs[i + 1].role = roleChars;
-        chat_msgs[i + 1].content = contentChars;
-        env->ReleaseStringUTFChars(role, roleChars);
-        env->ReleaseStringUTFChars(content, contentChars);
-    }
-    
-    const char *tmpl = llama_model_chat_template(model, nullptr);
-    if (tmpl == nullptr) {
-        std::string out = "
-</think>
-
-Понял. Собираю **финальные, полностью рабочие файлы**. В них исправлены все баги (включая падение `llama_decode` из-за устаревшего API очистки кэша), добавлены все настройки, полноценные логи с кнопками, RAG, LM Studio и фильтрация "мыслей" Qwen3.
-
-### 1. `app/src/main/cpp/native-lib.cpp`
-**Главное исправление:** заменён устаревший `llama_memory_clear` на актуальный `llama_kv_cache_clear`. Это решит проблему "[Пустой ответ модели]" на втором и последующих запросах.
-
-```cpp
-#include <jni.h>
-#include <string>
-#include <vector>
-#include <mutex>
-#include <cstdarg>
-#include <cstdio>
-#include <ctime>
-#include <sys/time.h>
-#include <android/log.h>
-#include "llama.h"
-
-#define LOG_TAG "LlamaJNI"
-
 // --- ФАЙЛОВЫЙ ЛОГГЕР ---
 static FILE *g_log_file = nullptr;
 static std::mutex g_log_mutex;
@@ -252,6 +121,7 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_applyChatTemplate(JNIEnv *env, jobjec
     
     const char *tmpl = llama_model_chat_template(model, nullptr);
     if (tmpl == nullptr) {
+        // Безопасный фоллбэк, если у модели нет встроенного шаблона
         std::string out = "<|im_start|>system\n" + systemStr + "<|im_end|>\n";
         for (int i = 1; i < (int)chat_msgs.size(); i++) {
             out += std::string("<|im_start|>") + chat_msgs[i].role + "\n" + chat_msgs[i].content + "<|im_end|>\n";
@@ -298,7 +168,7 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
     tokens.resize(n_tokens);
     LOGI("Prompt tokenized: %d tokens", n_tokens);
     
-    // === ИСПРАВЛЕНИЕ: актуальный API очистки кэша ===
+    // Актуальный API очистки кэша для новых версий llama.cpp
     llama_kv_cache_clear(ctx);
     LOGI("KV cache cleared");
     
