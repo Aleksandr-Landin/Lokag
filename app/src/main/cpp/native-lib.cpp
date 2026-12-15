@@ -5,13 +5,13 @@
 #include <cstdarg>
 #include <cstdio>
 #include <ctime>
+#include <algorithm>
 #include <sys/time.h>
 #include <android/log.h>
 #include "llama.h"
 
 #define LOG_TAG "LlamaJNI"
 
-// --- ФАЙЛОВЫЙ ЛОГГЕР ---
 static FILE *g_log_file = nullptr;
 static std::mutex g_log_mutex;
 
@@ -74,13 +74,13 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_loadModel(JNIEnv *env, jobject, jstri
         LOGI("Backend initialized");
     }
     LOGI("Loading model: %s (threads=%d, ctx=%d, gpuLayers=%d)", path, nThreads, ctxSize, nGpuLayers);
-    
+
     llama_model_params model_params = llama_model_default_params();
     model_params.n_gpu_layers = nGpuLayers;
     llama_model *model = llama_model_load_from_file(path, model_params);
     env->ReleaseStringUTFChars(modelPath, path);
     if (model == nullptr) { LOGE("Failed to load model"); return 0; }
-    
+
     llama_context_params ctx_params = llama_context_default_params();
     ctx_params.n_ctx = ctxSize;
     ctx_params.n_threads = nThreads;
@@ -89,7 +89,7 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_loadModel(JNIEnv *env, jobject, jstri
     ctx_params.n_ubatch = 256;
     llama_context *ctx = llama_init_from_model(model, ctx_params);
     if (ctx == nullptr) { LOGE("Failed to create context"); llama_model_free(model); return 0; }
-    
+
     ModelContext *mc = new ModelContext{model, ctx, ctxSize};
     LOGI("Model loaded OK");
     return reinterpret_cast<jlong>(mc);
@@ -103,7 +103,7 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_applyChatTemplate(JNIEnv *env, jobjec
     const char *systemChars = env->GetStringUTFChars(systemPrompt, nullptr);
     std::string systemStr(systemChars);
     env->ReleaseStringUTFChars(systemPrompt, systemChars);
-    
+
     int msgCount = env->GetArrayLength(messages) / 2;
     std::vector<llama_chat_message> chat_msgs(msgCount + 1);
     chat_msgs[0].role = "system";
@@ -118,10 +118,9 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_applyChatTemplate(JNIEnv *env, jobjec
         env->ReleaseStringUTFChars(role, roleChars);
         env->ReleaseStringUTFChars(content, contentChars);
     }
-    
+
     const char *tmpl = llama_model_chat_template(model, nullptr);
     if (tmpl == nullptr) {
-        // Безопасный фоллбэк, если у модели нет встроенного шаблона
         std::string out = "<|im_start|>system\n" + systemStr + "<|im_end|>\n";
         for (int i = 1; i < (int)chat_msgs.size(); i++) {
             out += std::string("<|im_start|>") + chat_msgs[i].role + "\n" + chat_msgs[i].content + "<|im_end|>\n";
@@ -130,10 +129,10 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_applyChatTemplate(JNIEnv *env, jobjec
         LOGI("No chat template, using ChatML fallback");
         return env->NewStringUTF(out.c_str());
     }
-    
+
     int result = llama_chat_apply_template(tmpl, chat_msgs.data(), chat_msgs.size(), addAssistantPrefix, nullptr, 0);
     if (result < 0) { LOGE("Failed to apply chat template"); return env->NewStringUTF(""); }
-    
+
     std::vector<char> buf(result + 1, 0);
     llama_chat_apply_template(tmpl, chat_msgs.data(), chat_msgs.size(), addAssistantPrefix, buf.data(), buf.size());
     LOGI("Chat template applied, length=%d", result);
@@ -147,16 +146,16 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
     llama_context *ctx = mc->ctx;
     const llama_model *model = mc->model;
     const llama_vocab *vocab = llama_model_get_vocab(model);
-    
+
     jclass cbClass = env->GetObjectClass(callback);
     jmethodID onTokenMethod = env->GetMethodID(cbClass, "onToken", "(Ljava/lang/String;)V");
     jmethodID onCompleteMethod = env->GetMethodID(cbClass, "onComplete", "()V");
-    
+
     const char *promptChars = env->GetStringUTFChars(prompt, nullptr);
     std::string promptStr(promptChars);
     env->ReleaseStringUTFChars(prompt, promptChars);
     LOGI("generateStream: prompt len=%zu chars, maxTokens=%d", promptStr.length(), maxTokens);
-    
+
     std::vector<llama_token> tokens(promptStr.length() + 128);
     int n_tokens = llama_tokenize(vocab, promptStr.c_str(), promptStr.length(), tokens.data(), tokens.size(), true, true);
     if (n_tokens < 0) {
@@ -167,50 +166,58 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
     if (n_tokens >= mc->n_ctx) { LOGE("Prompt too long: %d tokens >= ctx %d", n_tokens, mc->n_ctx); env->CallVoidMethod(callback, onCompleteMethod); return; }
     tokens.resize(n_tokens);
     LOGI("Prompt tokenized: %d tokens", n_tokens);
-    
-    // Актуальный API очистки кэша для новых версий llama.cpp
-    llama_kv_cache_clear(ctx);
+
+    // === ОЧИСТКА КЭША: актуальный API llama.cpp v1.x ===
+    llama_memory_seq_rm(llama_get_memory(ctx), -1, -1, -1);
     LOGI("KV cache cleared");
-    
-    llama_batch prompt_batch = llama_batch_init(tokens.size(), 0, 1);
-    prompt_batch.n_tokens = n_tokens;
-    for (int i = 0; i < n_tokens; i++) {
-        prompt_batch.token[i] = tokens[i];
-        prompt_batch.pos[i] = i;
-        prompt_batch.n_seq_id[i] = 1;
-        prompt_batch.seq_id[i][0] = 0;
-        prompt_batch.logits[i] = (i == n_tokens - 1);
+
+    // Декодируем промпт кусками (иначе падает, если промпт длиннее n_batch —
+    // а с RAG-контекстом он легко бывает >256 токенов)
+    const int n_batch = (int)llama_n_batch(ctx);
+    int n_done = 0;
+    bool decode_ok = true;
+    while (n_done < n_tokens && decode_ok) {
+        int chunk = std::min(n_batch, n_tokens - n_done);
+        llama_batch pb = llama_batch_init(chunk, 0, 1);
+        pb.n_tokens = chunk;
+        for (int i = 0; i < chunk; i++) {
+            int t = n_done + i;
+            pb.token[i] = tokens[t];
+            pb.pos[i] = t;
+            pb.n_seq_id[i] = 1;
+            pb.seq_id[i][0] = 0;
+            pb.logits[i] = (t == n_tokens - 1);
+        }
+        if (llama_decode(ctx, pb) != 0) { LOGE("llama_decode failed on prompt chunk at %d", n_done); decode_ok = false; }
+        llama_batch_free(pb);
+        n_done += chunk;
     }
-    
-    LOGI("Decoding prompt...");
-    int decode_res = llama_decode(ctx, prompt_batch);
-    llama_batch_free(prompt_batch);
-    if (decode_res != 0) { LOGE("llama_decode failed on prompt, res=%d", decode_res); env->CallVoidMethod(callback, onCompleteMethod); return; }
-    LOGI("Prompt decoded OK");
-    
+    if (!decode_ok) { env->CallVoidMethod(callback, onCompleteMethod); return; }
+    LOGI("Prompt decoded OK (%d tokens)", n_tokens);
+
     llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
     llama_sampler *smpl = llama_sampler_chain_init(sparams);
-    llama_sampler_chain_add(smpl, llama_sampler_init_temp(0.7f));
     llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
     llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.9f, 1));
+    llama_sampler_chain_add(smpl, llama_sampler_init_temp(0.7f));
     llama_sampler_chain_add(smpl, llama_sampler_init_dist(1234));
-    
+
     int n_pos = n_tokens;
     llama_batch gen_batch = llama_batch_init(1, 0, 1);
     gen_batch.n_tokens = 1;
     gen_batch.n_seq_id[0] = 1;
     gen_batch.seq_id[0][0] = 0;
     gen_batch.logits[0] = true;
-    
+
     std::string token_buffer;
     int jni_flush_counter = 0;
     int generated = 0;
     LOGI("Starting generation loop...");
-    
+
     for (int i = 0; i < maxTokens; i++) {
         llama_token id = llama_sampler_sample(smpl, ctx, -1);
         if (llama_vocab_is_eog(vocab, id)) { LOGI("EOG token reached at step %d", i); break; }
-        
+
         char buf[128];
         int n = llama_token_to_piece(vocab, id, buf, sizeof(buf), 0, true);
         if (n > 0) {
