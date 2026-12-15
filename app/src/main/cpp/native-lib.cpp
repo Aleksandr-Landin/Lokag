@@ -121,9 +121,9 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_applyChatTemplate(JNIEnv *env, jobjec
 
     const char *tmpl = llama_model_chat_template(model, nullptr);
     if (tmpl == nullptr) {
-        std::string out = "system\n" + systemStr + "\n";
+        std::string out = std::string("system\n") + systemStr + "\n";
         for (int i = 1; i < (int)chat_msgs.size(); i++) {
-            out += chat_msgs[i].role + "\n" + chat_msgs[i].content + "\n";
+            out += std::string(chat_msgs[i].role) + "\n" + chat_msgs[i].content + "\n";
         }
         if (addAssistantPrefix) out += "assistant\n";
         LOGI("No chat template, using simple fallback");
@@ -167,7 +167,7 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
     tokens.resize(n_tokens);
     LOGI("Prompt tokenized: %d tokens", n_tokens);
 
-    // === ОЧИСТКА КЭША: исправленная версия ===
+    // === ОЧИСТКА КЭША (исправлено: seq_id = 0, а не -1) ===
     llama_synchronize(ctx);
     llama_memory_seq_rm(llama_get_memory(ctx), 0, 0, -1);
     LOGI("KV cache cleared for seq 0");
