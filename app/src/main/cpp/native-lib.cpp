@@ -121,12 +121,12 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_applyChatTemplate(JNIEnv *env, jobjec
 
     const char *tmpl = llama_model_chat_template(model, nullptr);
     if (tmpl == nullptr) {
-        std::string out = "<|im_start|>system\n" + systemStr + "<|im_end|>\n";
+        std::string out = "system\n" + systemStr + "\n";
         for (int i = 1; i < (int)chat_msgs.size(); i++) {
-            out += std::string("<|im_start|>") + chat_msgs[i].role + "\n" + chat_msgs[i].content + "<|im_end|>\n";
+            out += chat_msgs[i].role + "\n" + chat_msgs[i].content + "\n";
         }
-        if (addAssistantPrefix) out += "<|im_start|>assistant\n";
-        LOGI("No chat template, using ChatML fallback");
+        if (addAssistantPrefix) out += "assistant\n";
+        LOGI("No chat template, using simple fallback");
         return env->NewStringUTF(out.c_str());
     }
 
@@ -167,12 +167,12 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
     tokens.resize(n_tokens);
     LOGI("Prompt tokenized: %d tokens", n_tokens);
 
-    // === ОЧИСТКА КЭША: актуальный API llama.cpp v1.x ===
-    llama_memory_seq_rm(llama_get_memory(ctx), -1, -1, -1);
-    LOGI("KV cache cleared");
+    // === ОЧИСТКА КЭША: исправленная версия ===
+    llama_synchronize(ctx);
+    llama_memory_seq_rm(llama_get_memory(ctx), 0, 0, -1);
+    LOGI("KV cache cleared for seq 0");
 
-    // Декодируем промпт кусками (иначе падает, если промпт длиннее n_batch —
-    // а с RAG-контекстом он легко бывает >256 токенов)
+    // Декодируем промпт кусками
     const int n_batch = (int)llama_n_batch(ctx);
     int n_done = 0;
     bool decode_ok = true;
