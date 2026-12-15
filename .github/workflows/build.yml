@@ -12,10 +12,10 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
-    - name: Подготовить llama.cpp (master, поддержка Qwen3)
+    - name: Подготовить llama.cpp (фиксированная версия, чтобы API не «уплывал»)
       run: |
         rm -rf app/src/main/cpp/llama.cpp
-        git clone --depth 1 https://github.com/ggml-org/llama.cpp app/src/main/cpp/llama.cpp
+        git clone --depth 1 --branch v1.1.1 https://github.com/ggml-org/llama.cpp app/src/main/cpp/llama.cpp
 
     - name: Установить JDK 17
       uses: actions/setup-java@v4
