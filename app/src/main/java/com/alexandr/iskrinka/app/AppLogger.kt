@@ -1,4 +1,4 @@
-
+package com.alexandr.iskrinka.app
 // ============ ЛОГГЕР ПРИЛОЖЕНИЯ ============
 object AppLogger {
     private val buffer: MutableList<String> = Collections.synchronizedList(mutableListOf())
