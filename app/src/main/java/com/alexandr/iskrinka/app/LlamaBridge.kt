@@ -1,4 +1,4 @@
-
+package com.alexandr.iskrinka.app
 // --- МОСТ ДЛЯ C++ ДВИЖКА ---
 interface LlamaCallback {
     fun onToken(token: String)
