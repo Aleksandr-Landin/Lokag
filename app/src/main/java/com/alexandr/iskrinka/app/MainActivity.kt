@@ -1,7 +1,7 @@
 package com.alexandr.iskrinka.app
 
 import android.content.Context
-import android.content.Intent
+
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
@@ -12,16 +12,16 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
+
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.Refresh
+
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,12 +33,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+
 import androidx.documentfile.provider.DocumentFile
 import com.alexandr.iskrinka.app.rag.KnowledgeBase
 import com.alexandr.iskrinka.app.rag.RagEngine
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+
 
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
