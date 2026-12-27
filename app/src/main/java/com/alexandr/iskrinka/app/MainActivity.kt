@@ -39,20 +39,13 @@ import com.alexandr.iskrinka.app.rag.KnowledgeBase
 import com.alexandr.iskrinka.app.rag.RagEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
+
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.File
-import java.text.SimpleDateFormat
-import java.util.*
-import java.util.concurrent.TimeUnit
+
+
+
+
 
 data class ChatMessage(val isUser: Boolean, val text: String)
 class MainActivity : ComponentActivity() {
