@@ -55,7 +55,18 @@ import java.util.*
 import java.util.concurrent.TimeUnit
 
 data class ChatMessage(val isUser: Boolean, val text: String)
-
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme {
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    IskrinkaChatScreen()
+                }
+            }
+        }
+    }
+}
 
 
 
@@ -437,7 +448,7 @@ fun IskrinkaChatScreen() {
         }
     }
 
-    // Диалог настроек
+    
     
      // Диалог настроек
     if (showSettingsDialog) {
@@ -474,7 +485,7 @@ fun IskrinkaChatScreen() {
         )
     }
 
-    // Диалог базы знаний
+    
     
     // Диалог базы знаний
     if (showKbDialog) {
