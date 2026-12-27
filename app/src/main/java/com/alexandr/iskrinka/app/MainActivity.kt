@@ -475,67 +475,21 @@ fun IskrinkaChatScreen() {
     }
 
     // Диалог базы знаний
+    
+    // Диалог базы знаний
     if (showKbDialog) {
-        val bases by produceState(initialValue = emptyList<KnowledgeBase>(), showKbDialog, refreshTrigger) {
-            value = ragEngine.getAllBases()
-        }
-        AlertDialog(
-            onDismissRequest = { showKbDialog = false },
-            title = { Text("📚 База знаний") },
-            text = {
-                Column(modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
-                    Button(
-                        onClick = { addKbFilePickerLauncher.launch("*/*") },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("➕ Добавить новый файл (TXT, MD, PDF, DOCX)")
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    LazyColumn {
-                        items(bases) { base ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(
-                                    checked = base.isActive,
-                                    onCheckedChange = {
-                                        ragEngine.toggleBaseActive(base.id, it)
-                                        refreshTrigger++
-                                    }
-                                )
-                                Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                                    Text(base.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
-                                    Text(
-                                        if (base.isActive) "✅ Активна (${base.chunkCount} чанков)" else "⏸️ Неактивна",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                IconButton(onClick = {
-                                    baseToUpdateId = base.id
-                                    updateKbFilePickerLauncher.launch("*/*")
-                                }) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "Обновить")
-                                }
-                                IconButton(onClick = {
-                                    ragEngine.deleteBase(base.id)
-                                    refreshTrigger++
-                                }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = MaterialTheme.colorScheme.error)
-                                }
-                            }
-                            HorizontalDivider()
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showKbDialog = false }) { Text("Закрыть") }
-            }
+        KnowledgeBaseDialog(
+            showKbDialog = showKbDialog,
+            refreshTrigger = refreshTrigger,
+            onRefreshTriggerChange = { refreshTrigger = it },
+            baseToUpdateId = baseToUpdateId,
+            onBaseToUpdateIdChange = { baseToUpdateId = it },
+            addKbFilePickerLauncher = addKbFilePickerLauncher,
+            updateKbFilePickerLauncher = updateKbFilePickerLauncher,
+            ragEngine = ragEngine,
+            onDismiss = { showKbDialog = false }
         )
     }
-
     // Диалог логов
     if (showLogDialog) {
         LogDialog(context, appLogFile, nativeLogFile) { showLogDialog = false }
