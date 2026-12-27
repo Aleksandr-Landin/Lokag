@@ -438,155 +438,39 @@ fun IskrinkaChatScreen() {
     }
 
     // Диалог настроек
+    
+     // Диалог настроек
     if (showSettingsDialog) {
-        AlertDialog(
-            onDismissRequest = { showSettingsDialog = false },
-            title = { Text("Настройки") },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Text("Режим работы:", fontWeight = FontWeight.Bold)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = isLmStudioMode, onCheckedChange = { isLmStudioMode = it })
-                        Text("Подключение к LM Studio (ПК)")
-                    }
-                    if (isLmStudioMode) {
-                        OutlinedTextField(
-                            value = lmStudioIp,
-                            onValueChange = { lmStudioIp = it },
-                            label = { Text("IP компьютера") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = lmStudioPort,
-                            onValueChange = { lmStudioPort = it },
-                            label = { Text("Порт (обычно 1234)") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
-                            "Убедись, что в LM Studio запущен сервер и он доступен в локальной сети.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        HorizontalDivider()
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("⚙️ Настройки производительности:", fontWeight = FontWeight.Bold)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row {
-                            OutlinedTextField(
-                                value = contextSize,
-                                onValueChange = { contextSize = it },
-                                label = { Text("Контекст (2048-8192)") },
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            OutlinedTextField(
-                                value = threadsCount,
-                                onValueChange = { threadsCount = it },
-                                label = { Text("Потоки CPU (2-8)") },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row {
-                            OutlinedTextField(
-                                value = gpuLayers,
-                                onValueChange = { gpuLayers = it },
-                                label = { Text("GPU слои (0=CPU)") },
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            OutlinedTextField(
-                                value = historyLimit,
-                                onValueChange = { historyLimit = it },
-                                label = { Text("Глубина памяти") },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row {
-                            OutlinedTextField(
-                                value = maxTokens,
-                                onValueChange = { maxTokens = it },
-                                label = { Text("Макс. токенов (512-4096)") },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Text(
-                            "💡 512 — быстрые ответы. 1024-2048 — развёрнутые. 4096 — для сложных задач (медленно!).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            "💡 Совет: Для слабых телефонов используй контекст 2048, 2-4 потока. Для мощных — контекст 4096+, 6-8 потоков.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                        Text("Локальная модель (.gguf):", fontWeight = FontWeight.Bold)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Button(onClick = { modelFilePicker.launch("*/*") }) {
-                                Text("Выбрать файл")
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(selectedModelFileName, style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text("Системный промпт:", fontWeight = FontWeight.Bold)
-                    OutlinedTextField(
-                        value = systemPromptInput,
-                        onValueChange = { systemPromptInput = it },
-                        minLines = 3,
-                        maxLines = 5,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    sharedPrefs.edit()
-                        .putString("systemPrompt", systemPromptInput)
-                        .putInt("contextSize", contextSize.toIntOrNull() ?: 2048)
-                        .putInt("threads", threadsCount.toIntOrNull() ?: 4)
-                        .putInt("gpuLayers", gpuLayers.toIntOrNull() ?: 0)
-                        .putInt("historyLimit", historyLimit.toIntOrNull() ?: 6)
-                        .putInt("maxTokens", maxTokens.toIntOrNull() ?: 1024)
-                        .putBoolean("isLmStudioMode", isLmStudioMode)
-                        .putString("lmStudioIp", lmStudioIp)
-                        .putString("lmStudioPort", lmStudioPort)
-                        .apply()
-                    if (!isLmStudioMode) {
-                        // Перезагружаем модель с новыми настройками
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                if (contextPtr != 0L) {
-                                    llamaBridge.freeModel(contextPtr)
-                                    contextPtr = 0L
-                                }
-                                val cSize = contextSize.toIntOrNull() ?: 2048
-                                val tCount = threadsCount.toIntOrNull() ?: 4
-                                val gLayers = gpuLayers.toIntOrNull() ?: 0
-                                contextPtr = llamaBridge.loadModel(modelFile.absolutePath, tCount, cSize, gLayers)
-                            }
-                            if (contextPtr != 0L) {
-                                statusText = "Настройки применены, модель перезагружена"
-                            } else {
-                                statusText = "Ошибка перезагрузки модели"
-                            }
-                        }
-                    } else {
-                        statusText = "Настройки LM Studio сохранены"
-                    }
-                    showSettingsDialog = false
-                }) { Text("Сохранить") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSettingsDialog = false }) { Text("Закрыть") }
-            }
+        SettingsDialog(
+            isLmStudioMode = isLmStudioMode,
+            onLmStudioModeChange = { isLmStudioMode = it },
+            lmStudioIp = lmStudioIp,
+            onLmStudioIpChange = { lmStudioIp = it },
+            lmStudioPort = lmStudioPort,
+            onLmStudioPortChange = { lmStudioPort = it },
+            contextSize = contextSize,
+            onContextSizeChange = { contextSize = it },
+            threadsCount = threadsCount,
+            onThreadsCountChange = { threadsCount = it },
+            gpuLayers = gpuLayers,
+            onGpuLayersChange = { gpuLayers = it },
+            historyLimit = historyLimit,
+            onHistoryLimitChange = { historyLimit = it },
+            maxTokens = maxTokens,
+            onMaxTokensChange = { maxTokens = it },
+            systemPromptInput = systemPromptInput,
+            onSystemPromptInputChange = { systemPromptInput = it },
+            selectedModelFileName = selectedModelFileName,
+            modelFilePicker = modelFilePicker,
+            sharedPrefs = sharedPrefs,
+            scope = scope,
+            llamaBridge = llamaBridge,
+            contextPtr = contextPtr,
+            onContextPtrChange = { contextPtr = it },
+            modelFile = modelFile,
+            statusText = statusText,
+            onStatusTextChange = { statusText = it },
+            onDismiss = { showSettingsDialog = false }
         )
     }
 
