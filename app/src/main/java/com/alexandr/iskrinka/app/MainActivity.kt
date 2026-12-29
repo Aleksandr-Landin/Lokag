@@ -77,7 +77,7 @@ fun IskrinkaChatScreen() {
     var inputText by remember { mutableStateOf("") }
     var isGenerating by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Готова к работе") }
-    var showSettingsDialog by remember { mutableStateOf(false) }
+    var currentScreen by remember { mutableStateOf("CHAT") } // "CHAT" или "SETTINGS"
     var showLogDialog by remember { mutableStateOf(false) }
     var showKbDialog by remember { mutableStateOf(false) }
     var refreshTrigger by remember { mutableStateOf(0) }
@@ -382,7 +382,7 @@ fun IskrinkaChatScreen() {
             Spacer(modifier = Modifier.weight(1f))
             // Кнопка настроек
             Button(
-                onClick = { showSettingsDialog = true },
+               onClick = { currentScreen = "SETTINGS" }, 
                 shape = RoundedCornerShape(20.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6750A4))
             ) {
@@ -445,10 +445,11 @@ fun IskrinkaChatScreen() {
     
     
      // Диалог настроек
-    if (showSettingsDialog) {
-        SettingsDialog(
-            isLmStudioMode = isLmStudioMode,
-            onLmStudioModeChange = { isLmStudioMode = it },
+    if (currentScreen == "SETTINGS") {
+    // Пока для теста мы открываем экран "О приложении"
+    // На следующем шаге мы заменим его на список из 9 пунктов!
+            AboutScreen(onBack = { currentScreen = "CHAT" })
+                                       },
             lmStudioIp = lmStudioIp,
             onLmStudioIpChange = { lmStudioIp = it },
             lmStudioPort = lmStudioPort,
