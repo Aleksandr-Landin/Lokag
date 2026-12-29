@@ -31,6 +31,7 @@ data class SettingItem(val key: String, val icon: String, val title: String)
 // === Главный экран настроек: список → подэкран ===
 @Composable
 fun SettingsScreen(
+    
     onBack: () -> Unit,
     isLmStudioMode: Boolean,
     onLmStudioModeChange: (Boolean) -> Unit,
@@ -61,6 +62,7 @@ fun SettingsScreen(
     statusText: String,
     onStatusTextChange: (String) -> Unit
 ) {
+    CompositionLocalProvider(LocalColorScheme provides darkColorScheme()) {
     // null = показываем список, иначе — конкретный подэкран
     var activeSetting by remember { mutableStateOf<String?>(null) }
 
@@ -127,7 +129,7 @@ fun SettingsScreen(
         )
     }
 }
-
+}
 // === Каркас любого подэкрана: градиентная шапка + прокручиваемый контент ===
 @Composable
 fun ScreenShell(
