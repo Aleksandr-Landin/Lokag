@@ -62,7 +62,16 @@ fun SettingsScreen(
     statusText: String,
     onStatusTextChange: (String) -> Unit
 ) {
-    CompositionLocalProvider(LocalColorScheme provides darkColorScheme()) {
+    MaterialTheme(
+    colorScheme = darkColorScheme(
+        primary = Color(0xFF6750A4),
+        onPrimary = Color.White,
+        surface = Color(0xFF1E1E2E),
+        onSurface = Color(0xFFE0E0E0),
+        background = Color(0xFF0F0F1E),
+        onBackground = Color(0xFFE0E0E0)
+    )
+) {
     // null = показываем список, иначе — конкретный подэкран
     var activeSetting by remember { mutableStateOf<String?>(null) }
 
@@ -128,6 +137,7 @@ fun SettingsScreen(
             onBack = { activeSetting = null }
         )
     }
+}
 }
 }
 // === Каркас любого подэкрана: градиентная шапка + прокручиваемый контент ===
