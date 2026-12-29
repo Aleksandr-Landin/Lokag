@@ -449,35 +449,8 @@ fun IskrinkaChatScreen() {
     // Пока для теста мы открываем экран "О приложении"
     // На следующем шаге мы заменим его на список из 9 пунктов!
             AboutScreen(onBack = { currentScreen = "CHAT" })
-                                       },
-            lmStudioIp = lmStudioIp,
-            onLmStudioIpChange = { lmStudioIp = it },
-            lmStudioPort = lmStudioPort,
-            onLmStudioPortChange = { lmStudioPort = it },
-            contextSize = contextSize,
-            onContextSizeChange = { contextSize = it },
-            threadsCount = threadsCount,
-            onThreadsCountChange = { threadsCount = it },
-            gpuLayers = gpuLayers,
-            onGpuLayersChange = { gpuLayers = it },
-            historyLimit = historyLimit,
-            onHistoryLimitChange = { historyLimit = it },
-            maxTokens = maxTokens,
-            onMaxTokensChange = { maxTokens = it },
-            systemPromptInput = systemPromptInput,
-            onSystemPromptInputChange = { systemPromptInput = it },
-            selectedModelFileName = selectedModelFileName,
-            modelFilePicker = modelFilePicker,
-            sharedPrefs = sharedPrefs,
-            scope = scope,
-            llamaBridge = llamaBridge,
-            contextPtr = contextPtr,
-            onContextPtrChange = { contextPtr = it },
-            modelFile = modelFile,
-            statusText = statusText,
-            onStatusTextChange = { statusText = it },
-            onDismiss = { showSettingsDialog = false }
-        )
+    
+            
     }
 
     
