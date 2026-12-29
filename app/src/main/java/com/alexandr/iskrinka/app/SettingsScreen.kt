@@ -139,7 +139,7 @@ fun SettingsScreen(
     }
 }
 }
-}
+
 // === Каркас любого подэкрана: градиентная шапка + прокручиваемый контент ===
 @Composable
 fun ScreenShell(
