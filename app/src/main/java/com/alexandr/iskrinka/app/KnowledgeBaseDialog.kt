@@ -36,8 +36,8 @@ fun KnowledgeBaseDialog(
         value = ragEngine.getAllBases()
     }
 
-    // Состояние для открытия диалога настроек конкретной базы
-    var showSettingsForBase by remember { mutableStateOf<KnowledgeBase?>(null) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var selectedBase by remember { mutableStateOf<KnowledgeBase?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -51,7 +51,6 @@ fun KnowledgeBaseDialog(
                     Text("➕ Добавить новый файл (TXT, MD, PDF, DOCX)")
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                
                 LazyColumn {
                     items(bases) { base ->
                         Row(
@@ -72,28 +71,19 @@ fun KnowledgeBaseDialog(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                // Индикатор индивидуальных настроек
-                                if (base.customChunkSize > 0 || base.customTopK > 0) {
-                                    Text(
-                                        "⚙️ Индивидуальные настройки",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
                             }
-                            
-                            // Кнопка индивидуальных настроек (добавлено)
-                            IconButton(onClick = { showSettingsForBase = base }) {
-                                Icon(Icons.Default.Settings, contentDescription = "Настройки чанкинга")
+                            IconButton(onClick = {
+                                selectedBase = base
+                                showSettingsDialog = true
+                            }) {
+                                Icon(Icons.Default.Settings, contentDescription = "Настройки")
                             }
-                            
                             IconButton(onClick = {
                                 onBaseToUpdateIdChange(base.id)
                                 updateKbFilePickerLauncher.launch("*/*")
                             }) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Обновить файл")
+                                Icon(Icons.Default.Refresh, contentDescription = "Обновить")
                             }
-                            
                             IconButton(onClick = {
                                 ragEngine.deleteBase(base.id)
                                 onRefreshTriggerChange(refreshTrigger + 1)
@@ -111,14 +101,19 @@ fun KnowledgeBaseDialog(
         }
     )
 
-    // Диалог индивидуальных настроек базы (добавлено)
-    if (showSettingsForBase != null) {
-        BaseSettingsDialog(
-            base = showSettingsForBase!!,
+    // Диалог индивидуальных настроек
+    if (showSettingsDialog && selectedBase != null) {
+        IndividualSettingsDialog(
+            base = selectedBase!!,
             ragEngine = ragEngine,
             onDismiss = {
-                showSettingsForBase = null
-                onRefreshTriggerChange(refreshTrigger + 1) // Обновляем список после сохранения
+                showSettingsDialog = false
+                selectedBase = null
+            },
+            onSaved = {
+                onRefreshTriggerChange(refreshTrigger + 1)
+                showSettingsDialog = false
+                selectedBase = null
             }
         )
     }
@@ -126,76 +121,79 @@ fun KnowledgeBaseDialog(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BaseSettingsDialog(
+fun IndividualSettingsDialog(
     base: KnowledgeBase,
     ragEngine: RagEngine,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit
 ) {
     val defaultChunkSize = ragEngine.getRagChunkSize()
     val defaultTopK = ragEngine.getRagTopK()
 
     var useCustom by remember { mutableStateOf(base.customChunkSize > 0 || base.customTopK > 0) }
-    var customChunkSize by remember { 
-        mutableStateOf(if (base.customChunkSize > 0) base.customChunkSize.toFloat() else defaultChunkSize.toFloat()) 
-    }
-    var customTopK by remember { 
-        mutableStateOf(if (base.customTopK > 0) base.customTopK.toFloat() else defaultTopK.toFloat()) 
-    }
+    var customChunkSize by remember { mutableStateOf(if (base.customChunkSize > 0) base.customChunkSize.toFloat() else defaultChunkSize.toFloat()) }
+    var customTopK by remember { mutableStateOf(if (base.customTopK > 0) base.customTopK.toFloat() else defaultTopK.toFloat()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("⚙️ Настройки: ${base.name}") },
         text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Использовать общие настройки", modifier = Modifier.weight(1f))
                     Checkbox(
-                        checked = useCustom, 
-                        onCheckedChange = { useCustom = it }
+                        checked = !useCustom,
+                        onCheckedChange = { useCustom = !it }
                     )
-                    Text("Использовать индивидуальные настройки")
                 }
-                
-                Spacer(Modifier.height(8.dp))
-                
-                Text("Размер чанка: ${customChunkSize.toInt()} (по умолчанию: $defaultChunkSize)")
-                Slider(
-                    value = customChunkSize,
-                    onValueChange = { customChunkSize = it },
-                    valueRange = 200f..800f,
-                    steps = 11,
-                    enabled = useCustom
-                )
-                
-                Text("Чанков в запросе (topK): ${customTopK.toInt()} (по умолчанию: $defaultTopK)")
-                Slider(
-                    value = customTopK,
-                    onValueChange = { customTopK = it },
-                    valueRange = 1f..8f,
-                    steps = 6,
-                    enabled = useCustom
-                )
-                
-                Text(
-                    "💡 Изменение применится при следующей загрузке/обновлении файла.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+
+                if (useCustom) {
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Text("Размер чанка: ${customChunkSize.toInt()} символов")
+                    Slider(
+                        value = customChunkSize,
+                        onValueChange = { customChunkSize = it },
+                        valueRange = 200f..800f,
+                        steps = 11
+                    )
+
+                    Text("Чанков в запросе: ${customTopK.toInt()}")
+                    Slider(
+                        value = customTopK,
+                        onValueChange = { customTopK = it },
+                        valueRange = 1f..8f,
+                        steps = 6
+                    )
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                if (useCustom) {
-                    ragEngine.updateBaseSettings(base.id, customChunkSize.toInt(), customTopK.toInt())
-                } else {
-                    ragEngine.updateBaseSettings(base.id, -1, -1) // Сброс к общим настройкам
-                }
-                onDismiss()
-            }) {
-                Text("Сохранить")
+            Button(
+                onClick = {
+                    if (useCustom) {
+                        ragEngine.updateBaseSettings(
+                            base.id,
+                            customChunkSize.toInt(),
+                            customTopK.toInt()
+                        )
+                    } else {
+                        ragEngine.updateBaseSettings(base.id, -1, -1)
+                    }
+                    onSaved()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+            ) {
+                Text("Применить", color = MaterialTheme.colorScheme.onPrimary)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Отмена") }
+            TextButton(onClick = onDismiss) {
+                Text("Отмена")
+            }
         }
     )
 }
