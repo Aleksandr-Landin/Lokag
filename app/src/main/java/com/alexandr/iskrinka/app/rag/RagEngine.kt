@@ -42,12 +42,26 @@ class RagEngine(private val context: Context) {
     fun setRagChunkSize(value: Int) { prefs.edit().putInt("rag_chunk_size", value).apply() }
     fun setRagMaxPromptChars(value: Int) { prefs.edit().putInt("rag_max_prompt_chars", value).apply() }
 
+    fun getRagPrefs(): SharedPreferences = prefs
+
     // --- ЭФФЕКТИВНЫЕ НАСТРОЙКИ ДЛЯ КОНКРЕТНОЙ БАЗЫ ---
     fun getEffectiveChunkSize(base: KnowledgeBase): Int =
         if (base.customChunkSize > 0) base.customChunkSize else getRagChunkSize()
 
     fun getEffectiveTopK(base: KnowledgeBase): Int =
         if (base.customTopK > 0) base.customTopK else getRagTopK()
+
+    // --- ОБНОВЛЕНИЕ ИНДИВИДУАЛЬНЫХ НАСТРОЕК ---
+    fun updateBaseSettings(id: String, customChunkSize: Int, customTopK: Int) {
+        val base = getAllBases().find { it.id == id } ?: return
+        val updated = base.copy(
+            customChunkSize = customChunkSize,
+            customTopK = customTopK
+        )
+        saveBase(updated)
+        // Очищаем кэш, чтобы при следующем поиске чанки перестроились
+        chunkCache.remove(id)
+    }
 
     private fun ensurePdfBoxReady() {
         if (!pdfBoxInitialized) {
@@ -100,8 +114,7 @@ class RagEngine(private val context: Context) {
 
     fun saveBase(base: KnowledgeBase) {
         val editor = prefs.edit()
-        editor.putString("base_${base.id}",
-            "${base.name}|${base.fileName}|${base.isActive}|${base.chunkCount}|${base.customChunkSize}|${base.customTopK}")
+        editor.putString("base_${base.id}", "${base.name}|${base.fileName}|${base.isActive}|${base.chunkCount}|${base.customChunkSize}|${base.customTopK}")
         val ids = getBaseIds().toMutableSet()
         ids.add(base.id)
         editor.putStringSet("base_ids", ids)
@@ -124,25 +137,6 @@ class RagEngine(private val context: Context) {
         context.filesDir.listFiles()
             ?.filter { it.name == "rag_$id" || it.name.startsWith("rag_$id.") }
             ?.forEach { it.delete() }
-    }
-
-    // --- ОБНОВЛЕНИЕ ИНДИВИДУАЛЬНЫХ НАСТРОЕК ---
-    fun updateBaseSettings(id: String, customChunkSize: Int, customTopK: Int) {
-        val base = getAllBases().find { it.id == id } ?: return
-        val updated = base.copy(
-            customChunkSize = customChunkSize,
-            customTopK = customTopK
-        )
-        saveBase(updated)
-        // Перестраиваем чанки с новым размером
-        val file = findBaseFile(id)
-        if (file != null) {
-            chunkCache.remove(id)
-            // Запускаем перестройку в фоне
-            kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
-                loadAndChunkBase(id, file)
-            }
-        }
     }
 
     // --- ЧТЕНИЕ ---
@@ -294,6 +288,7 @@ class RagEngine(private val context: Context) {
         if (keywords.isEmpty()) return emptyList()
 
         val maxPromptChars = getRagMaxPromptChars()
+        val defaultTopK = getRagTopK()
         val scoredChunks = mutableListOf<Pair<Chunk, Int>>()
 
         for (base in activeBases) {
@@ -323,7 +318,7 @@ class RagEngine(private val context: Context) {
             totalChars += chunk.text.length
         }
 
-        return limited.take(getRagTopK())
+        return limited.take(defaultTopK)
     }
 
     private fun loadChunksFromDisk(base: KnowledgeBase): List<Chunk>? {
@@ -342,6 +337,4 @@ class RagEngine(private val context: Context) {
             .filter { it.length >= 3 && !stopWords.contains(it) }
             .distinct()
     }
-
-    fun getRagPrefs(): SharedPreferences = prefs
 }
