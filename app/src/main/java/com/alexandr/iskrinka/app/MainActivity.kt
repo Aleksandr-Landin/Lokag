@@ -64,7 +64,7 @@ fun IskrinkaChatScreen() {
     var inputText by remember { mutableStateOf("") }
     var isGenerating by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Готова к работе") }
-    var currentScreen by remember { mutableStateOf("CHAT") } // "CHAT" или "SETTINGS"
+    var currentScreen by remember { mutableStateOf("CHAT") }
     var showLogDialog by remember { mutableStateOf(false) }
     var showKbDialog by remember { mutableStateOf(false) }
     var refreshTrigger by remember { mutableStateOf(0) }
@@ -118,6 +118,13 @@ fun IskrinkaChatScreen() {
             onPtr = { contextPtr = it },
             onFileName = { selectedModelFileName = it }
         )
+
+        // === ДИАГНОСТИКА: список файлов в папке приложения ===
+        val fileList = context.filesDir.listFiles()
+            ?.joinToString(", ") { "${it.name}(${it.length() / 1024}КБ)" } ?: "ПУСТО"
+        AppLogger.log("FILES: $fileList")
+        AppLogger.log("EMBED: file=${embedFile.exists()}, status=$embedStatus")
+
         // Автозагрузка эмбеддингов, если файл есть
         if (embedFile.exists()) {
             withContext(Dispatchers.IO) {
@@ -319,8 +326,8 @@ fun IskrinkaChatScreen() {
                         override fun onToken(token: String) {
                             builder.append(token)
                             val clean = builder.toString()
-                                .replace(Regex("(<think>)[\\s\\S]*?(</think>)"), "")
-                                .replace(Regex("(<think>)[\\s\\S]*"), "")
+                                .replace(Regex("(think>)[\\s\\S]*?(</think>)"), "")
+                                .replace(Regex("(think>)[\\s\\S]*"), "")
                                 .trim()
                             scope.launch(Dispatchers.Main) {
                                 messages[assistantIndex] = ChatMessage(false, clean)
@@ -352,8 +359,8 @@ fun IskrinkaChatScreen() {
                             override fun onToken(token: String) {
                                 builder.append(token)
                                 val clean = builder.toString()
-                                    .replace(Regex("(<think>)[\\s\\S]*?(</think>)"), "")
-                                    .replace(Regex("(<think>)[\\s\\S]*"), "")
+                                    .replace(Regex("(think>)[\\s\\S]*?(</think>)"), "")
+                                    .replace(Regex("(think>)[\\s\\S]*"), "")
                                     .trim()
                                 scope.launch(Dispatchers.Main) {
                                     messages[assistantIndex] = ChatMessage(false, clean)
@@ -463,7 +470,7 @@ fun IskrinkaChatScreen() {
         }
     }
     
-     // Диалог настроек
+    // Диалог настроек
     if (currentScreen == "SETTINGS") {
         SettingsScreen(
             onBack = { currentScreen = "CHAT" },
