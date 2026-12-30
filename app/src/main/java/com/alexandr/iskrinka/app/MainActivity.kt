@@ -86,6 +86,9 @@ fun IskrinkaChatScreen() {
     var lmStudioPort by remember { mutableStateOf("1234") }
     var selectedModelFileName by remember { mutableStateOf("Модель не выбрана") }
     var contextPtr by remember { mutableLongStateOf(0L) }
+    var embedPtr by remember { mutableLongStateOf(0L) }
+    var embedStatus by remember { mutableStateOf("не загружена") }
+    val embedFile = remember { File(context.filesDir, "iskrinka_embed.gguf") }
 
     val scope = rememberCoroutineScope()
     val modelFile = remember { File(context.filesDir, "iskrinka_model.gguf") }
@@ -115,6 +118,20 @@ fun IskrinkaChatScreen() {
             onPtr = { contextPtr = it },
             onFileName = { selectedModelFileName = it }
         )
+        // Автозагрузка эмбеддингов, если файл есть
+        if (embedFile.exists()) {
+            withContext(Dispatchers.IO) {
+                val p = llamaBridge.loadEmbedModel(embedFile.absolutePath, 4)
+                if (p != 0L) {
+                    embedPtr = p
+                    embedStatus = "активна (${llamaBridge.embedDim(p)}d)"
+                    ragEngine.embedder = { t -> llamaBridge.embedText(embedPtr, t) }
+                    AppLogger.log("Embed model auto-loaded, dim=${llamaBridge.embedDim(p)}")
+                } else {
+                    embedStatus = "ошибка загрузки"
+                }
+            }
+        }
     }
 
     DisposableEffect(Unit) {
@@ -130,6 +147,34 @@ fun IskrinkaChatScreen() {
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+    }
+
+    // Выбор эмбеддинговой модели
+    val embedModelPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    embedStatus = "копирую..."
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            embedFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        if (embedPtr != 0L) { llamaBridge.freeEmbedModel(embedPtr); embedPtr = 0L }
+                        val p = llamaBridge.loadEmbedModel(embedFile.absolutePath, 4)
+                        if (p != 0L) {
+                            embedPtr = p
+                            embedStatus = "активна (${llamaBridge.embedDim(p)}d)"
+                            ragEngine.embedder = { t -> llamaBridge.embedText(embedPtr, t) }
+                        } else {
+                            embedStatus = "ошибка: формат не подошёл"
+                        }
+                    }
+                    Toast.makeText(context, "Эмбеддинги: $embedStatus", Toast.LENGTH_LONG).show()
+                } catch (e: Exception) {
+                    embedStatus = "ошибка: ${e.message}"
+                }
+            }
+        }
     }
 
     // Выбор файла для RAG
@@ -245,7 +290,7 @@ fun IskrinkaChatScreen() {
                 // RAG: обогащаем промпт
                 val activeBases = ragEngine.getAllBases().filter { it.isActive }
                 val ragContext = if (activeBases.isNotEmpty()) {
-                    val chunks = ragEngine.search(userText, activeBases)
+                    val chunks = withContext(Dispatchers.IO) { ragEngine.search(userText, activeBases) }
                     if (chunks.isNotEmpty()) {
                         "Контекст из базы знаний:\n" +
                                 chunks.joinToString("\n---\n") {
@@ -274,8 +319,8 @@ fun IskrinkaChatScreen() {
                         override fun onToken(token: String) {
                             builder.append(token)
                             val clean = builder.toString()
-                                .replace(Regex("<think>[\\s\\S]*?</think>"), "")
-                                .replace(Regex("<think>[\\s\\S]*"), "")
+                                .replace(Regex("(<think>)[\\s\\S]*?(</think>)"), "")
+                                .replace(Regex("(<think>)[\\s\\S]*"), "")
                                 .trim()
                             scope.launch(Dispatchers.Main) {
                                 messages[assistantIndex] = ChatMessage(false, clean)
@@ -307,8 +352,8 @@ fun IskrinkaChatScreen() {
                             override fun onToken(token: String) {
                                 builder.append(token)
                                 val clean = builder.toString()
-                                    .replace(Regex("<think>[\\s\\S]*?</think>"), "")
-                                    .replace(Regex("<think>[\\s\\S]*"), "")
+                                    .replace(Regex("(<think>)[\\s\\S]*?(</think>)"), "")
+                                    .replace(Regex("(<think>)[\\s\\S]*"), "")
                                     .trim()
                                 scope.launch(Dispatchers.Main) {
                                     messages[assistantIndex] = ChatMessage(false, clean)
@@ -451,7 +496,9 @@ fun IskrinkaChatScreen() {
             statusText = statusText,
             onStatusTextChange = { statusText = it },
             ragEngine = ragEngine,
-            onOpenKnowledgeBase = { showKbDialog = true }
+            onOpenKnowledgeBase = { showKbDialog = true },
+            embedStatus = embedStatus,
+            onPickEmbedModel = { embedModelPicker.launch("*/*") }
         )
     }
     
