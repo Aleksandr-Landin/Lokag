@@ -18,7 +18,9 @@ data class KnowledgeBase(
     val name: String,
     val fileName: String,
     val isActive: Boolean,
-    val chunkCount: Int
+    val chunkCount: Int,
+    val customChunkSize: Int = -1,  // -1 = использовать общие настройки
+    val customTopK: Int = -1         // -1 = использовать общие настройки
 )
 
 data class Chunk(
@@ -31,6 +33,22 @@ class RagEngine(private val context: Context) {
     private val chunkCache = mutableMapOf<String, List<Chunk>>()
     private var pdfBoxInitialized = false
 
+    // --- ОБЩИЕ НАСТРОЙКИ RAG ---
+    fun getRagTopK(): Int = prefs.getInt("rag_top_k", 3)
+    fun getRagChunkSize(): Int = prefs.getInt("rag_chunk_size", 400)
+    fun getRagMaxPromptChars(): Int = prefs.getInt("rag_max_prompt_chars", 1500)
+
+    fun setRagTopK(value: Int) { prefs.edit().putInt("rag_top_k", value).apply() }
+    fun setRagChunkSize(value: Int) { prefs.edit().putInt("rag_chunk_size", value).apply() }
+    fun setRagMaxPromptChars(value: Int) { prefs.edit().putInt("rag_max_prompt_chars", value).apply() }
+
+    // --- ЭФФЕКТИВНЫЕ НАСТРОЙКИ ДЛЯ КОНКРЕТНОЙ БАЗЫ ---
+    fun getEffectiveChunkSize(base: KnowledgeBase): Int =
+        if (base.customChunkSize > 0) base.customChunkSize else getRagChunkSize()
+
+    fun getEffectiveTopK(base: KnowledgeBase): Int =
+        if (base.customTopK > 0) base.customTopK else getRagTopK()
+
     private fun ensurePdfBoxReady() {
         if (!pdfBoxInitialized) {
             try {
@@ -42,11 +60,9 @@ class RagEngine(private val context: Context) {
         }
     }
 
-    // Ищем файл базы: новый формат "rag_<id>.<ext>" и старый "rag_<id>" (без расширения)
     private fun findBaseFile(id: String): File? =
         context.filesDir.listFiles()?.firstOrNull { it.name == "rag_$id" || it.name.startsWith("rag_$id.") }
 
-    // Формат определяется сначала по расширению, а если его нет — по сигнатуре содержимого
     private fun detectFormat(file: File): String {
         val ext = file.extension.lowercase()
         if (ext in setOf("txt", "md", "pdf", "docx")) return ext
@@ -72,14 +88,20 @@ class RagEngine(private val context: Context) {
             val data = prefs.getString("base_$id", null)
             if (data != null) {
                 val parts = data.split("|")
-                if (parts.size == 4) KnowledgeBase(id, parts[0], parts[1], parts[2].toBoolean(), parts[3].toInt()) else null
+                when (parts.size) {
+                    4 -> KnowledgeBase(id, parts[0], parts[1], parts[2].toBoolean(), parts[3].toInt())
+                    6 -> KnowledgeBase(id, parts[0], parts[1], parts[2].toBoolean(), parts[3].toInt(),
+                        parts[4].toInt(), parts[5].toInt())
+                    else -> null
+                }
             } else null
         }
     }
 
     fun saveBase(base: KnowledgeBase) {
         val editor = prefs.edit()
-        editor.putString("base_${base.id}", "${base.name}|${base.fileName}|${base.isActive}|${base.chunkCount}")
+        editor.putString("base_${base.id}",
+            "${base.name}|${base.fileName}|${base.isActive}|${base.chunkCount}|${base.customChunkSize}|${base.customTopK}")
         val ids = getBaseIds().toMutableSet()
         ids.add(base.id)
         editor.putStringSet("base_ids", ids)
@@ -99,10 +121,28 @@ class RagEngine(private val context: Context) {
         editor.putStringSet("base_ids", ids)
         editor.apply()
         chunkCache.remove(id)
-        // Удаляем файл с любым расширением (старые безрасширенные тоже)
         context.filesDir.listFiles()
             ?.filter { it.name == "rag_$id" || it.name.startsWith("rag_$id.") }
             ?.forEach { it.delete() }
+    }
+
+    // --- ОБНОВЛЕНИЕ ИНДИВИДУАЛЬНЫХ НАСТРОЕК ---
+    fun updateBaseSettings(id: String, customChunkSize: Int, customTopK: Int) {
+        val base = getAllBases().find { it.id == id } ?: return
+        val updated = base.copy(
+            customChunkSize = customChunkSize,
+            customTopK = customTopK
+        )
+        saveBase(updated)
+        // Перестраиваем чанки с новым размером
+        val file = findBaseFile(id)
+        if (file != null) {
+            chunkCache.remove(id)
+            // Запускаем перестройку в фоне
+            kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+                loadAndChunkBase(id, file)
+            }
+        }
     }
 
     // --- ЧТЕНИЕ ---
@@ -183,8 +223,9 @@ class RagEngine(private val context: Context) {
                 Log.e("RagEngine", "Base not found: $id")
                 return@withContext 0
             }
-            val chunks = chunkText(text, base.name)
-            Log.d("RagEngine", "Created ${chunks.size} chunks")
+            val chunkSize = getEffectiveChunkSize(base)
+            val chunks = chunkText(text, base.name, chunkSize)
+            Log.d("RagEngine", "Created ${chunks.size} chunks (size=$chunkSize)")
             chunkCache[id] = chunks
             saveBase(base.copy(chunkCount = chunks.size))
             chunks.size
@@ -194,8 +235,8 @@ class RagEngine(private val context: Context) {
         }
     }
 
-    // Регулярки восстановлены (\\s, \\d), заголовки корректно извлекаются через findAll
-    fun chunkText(text: String, sourceName: String): List<Chunk> {
+    // --- ЧАНКИНГ С НАСТРАИВАЕМЫМ РАЗМЕРОМ ---
+    fun chunkText(text: String, sourceName: String, chunkSize: Int = 400): List<Chunk> {
         val chunks = mutableListOf<Chunk>()
         val headerRegex = Regex("(?m)^(#{1,3}\\s.+|Глава\\s+\\d+.*)$")
         val sections: List<Pair<String, String>>
@@ -223,13 +264,13 @@ class RagEngine(private val context: Context) {
                 val cleanPara = para.replace(Regex("\\s+"), " ").trim()
                 if (cleanPara.length < 50) continue
                 val words = cleanPara.split(Regex("\\s+"))
-                if (words.size > 500) {
+                if (words.size > chunkSize) {
                     val sentences = cleanPara.split(Regex("(?<=[.!?])\\s+"))
                     var currentChunk = StringBuilder()
                     var currentWords = 0
                     for (sentence in sentences) {
                         val sWords = sentence.split(Regex("\\s+")).size
-                        if (currentWords + sWords > 500 && currentWords > 0) {
+                        if (currentWords + sWords > chunkSize && currentWords > 0) {
                             chunks.add(Chunk(currentChunk.toString().trim(), "$sourceName: $header"))
                             currentChunk = StringBuilder()
                             currentWords = 0
@@ -246,15 +287,17 @@ class RagEngine(private val context: Context) {
         return chunks
     }
 
-    // --- ПОИСК ---
-    // Если кэш пуст (приложение перезапустили) — подтягиваем чанки с диска
+    // --- ПОИСК С ЛИМИТОМ ПРОМПТА ---
     fun search(query: String, activeBases: List<KnowledgeBase>): List<Chunk> {
         if (activeBases.isEmpty() || query.isBlank()) return emptyList()
         val keywords = extractKeywords(query)
         if (keywords.isEmpty()) return emptyList()
 
+        val maxPromptChars = getRagMaxPromptChars()
         val scoredChunks = mutableListOf<Pair<Chunk, Int>>()
+
         for (base in activeBases) {
+            val topK = getEffectiveTopK(base)
             val chunks = chunkCache[base.id]
                 ?: loadChunksFromDisk(base)?.also { chunkCache[base.id] = it }
                 ?: continue
@@ -268,14 +311,27 @@ class RagEngine(private val context: Context) {
                 if (score > 0) scoredChunks.add(Pair(chunk, score))
             }
         }
-        return scoredChunks.sortedByDescending { it.second }.take(3).map { it.first }
+
+        val sorted = scoredChunks.sortedByDescending { it.second }.map { it.first }
+
+        // Обрезаем по лимиту промпта
+        val limited = mutableListOf<Chunk>()
+        var totalChars = 0
+        for (chunk in sorted) {
+            if (totalChars + chunk.text.length > maxPromptChars) break
+            limited.add(chunk)
+            totalChars += chunk.text.length
+        }
+
+        return limited.take(getRagTopK())
     }
 
     private fun loadChunksFromDisk(base: KnowledgeBase): List<Chunk>? {
         val file = findBaseFile(base.id) ?: return null
         val text = readFileSync(file)
         if (text.isBlank()) return null
-        return chunkText(text, base.name)
+        val chunkSize = getEffectiveChunkSize(base)
+        return chunkText(text, base.name, chunkSize)
     }
 
     private fun extractKeywords(query: String): List<String> {
