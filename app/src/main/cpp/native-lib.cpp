@@ -167,7 +167,7 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
     tokens.resize(n_tokens);
     LOGI("Prompt tokenized: %d tokens", n_tokens);
 
-    // === ОЧИСТКА КЭША (исправлено: seq_id = 0, а не -1) ===
+    // === ОЧИСТКА КЭША ===
     llama_synchronize(ctx);
     llama_memory_seq_rm(llama_get_memory(ctx), 0, 0, -1);
     LOGI("KV cache cleared for seq 0");
@@ -275,7 +275,8 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_loadEmbedModel(JNIEnv *env, jobject, 
     if (ctx == nullptr) { LOGE("Failed to create embed ctx"); llama_model_free(model); return 0; }
 
     ModelContext *mc = new ModelContext{model, ctx, 2048};
-    LOGI("Embed model loaded OK, dim=%d", llama_n_embd(model));
+    LOGI("Embed model loaded OK, dim=%d, pooling=%d",
+         llama_model_n_embd_out(model), (int)llama_pooling_type(ctx));
     return reinterpret_cast<jlong>(mc);
 }
 
@@ -311,10 +312,15 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_embedText(JNIEnv *env, jobject, jlong
     if (llama_decode(ctx, batch) != 0) { LOGE("embed decode failed"); llama_batch_free(batch); return nullptr; }
     llama_batch_free(batch);
 
-    const float *emb = llama_get_embeddings(ctx);
+    // Для embeddinggemma pooling=mean → берём seq-эмбеддинги; fallback'и на случай NONE
+    float *emb = llama_get_embeddings_seq(ctx, 0);
+    if (emb == nullptr) emb = llama_get_embeddings_ith(ctx, -1);
+    if (emb == nullptr) emb = llama_get_embeddings(ctx);
     if (emb == nullptr) { LOGE("No embeddings returned"); return nullptr; }
 
-    int dim = llama_n_embd(mc->model);
+    int dim = llama_model_n_embd_out(mc->model);
+    if (dim <= 0) dim = llama_model_n_embd(mc->model);
+    
     // L2-нормализация: тогда поиск = просто скалярное произведение
     std::vector<float> out(dim);
     float norm = 0;
@@ -332,7 +338,9 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_alexandr_iskrinka_app_LlamaBridge_embedDim(JNIEnv *, jobject, jlong contextPtr) {
     if (contextPtr == 0) return 0;
     ModelContext *mc = reinterpret_cast<ModelContext *>(contextPtr);
-    return llama_n_embd(mc->model);
+    int dim = llama_model_n_embd_out(mc->model);
+    if (dim <= 0) dim = llama_model_n_embd(mc->model);
+    return dim;
 }
 
 extern "C" JNIEXPORT void JNICALL
