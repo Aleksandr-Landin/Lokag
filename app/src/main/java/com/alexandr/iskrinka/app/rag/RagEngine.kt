@@ -238,7 +238,7 @@ class RagEngine(private val context: Context) {
             saveBase(base.copy(chunkCount = chunks.size))
 
             // === Индексация эмбеддингами (если модель подключена) ===
-            val embedder = this.embedder
+            val embedder = this@RagEngine.embedder   // ← ИСПРАВЛЕНО: this@RagEngine вместо this
             if (embedder != null) {
                 val vecs = ArrayList<FloatArray>(chunks.size)
                 var dim = 0
