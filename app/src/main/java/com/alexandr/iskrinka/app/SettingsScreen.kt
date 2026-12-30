@@ -60,7 +60,9 @@ fun SettingsScreen(
     statusText: String,
     onStatusTextChange: (String) -> Unit,
     ragEngine: RagEngine,
-    onOpenKnowledgeBase: () -> Unit
+    onOpenKnowledgeBase: () -> Unit,
+    embedStatus: String,
+    onPickEmbedModel: () -> Unit
 ) {
     MaterialTheme(
         colorScheme = darkColorScheme(
@@ -128,6 +130,8 @@ fun SettingsScreen(
             "RAG" -> RagSettingsContent(
                 ragEngine = ragEngine,
                 onOpenKnowledgeBase = onOpenKnowledgeBase,
+                embedStatus = embedStatus,
+                onPickEmbedModel = onPickEmbedModel,
                 onBack = { activeSetting = null }
             )
 
@@ -399,6 +403,8 @@ fun PlaceholderContent(title: String, onBack: () -> Unit) {
 fun RagSettingsContent(
     ragEngine: RagEngine,
     onOpenKnowledgeBase: () -> Unit,
+    embedStatus: String,
+    onPickEmbedModel: () -> Unit,
     onBack: () -> Unit
 ) {
     val prefs = ragEngine.getRagPrefs()
@@ -452,6 +458,20 @@ fun RagSettingsContent(
             )
             Spacer(Modifier.height(16.dp))
 
+            Spacer(Modifier.height(16.dp))
+            Text("Эмбеддинговая модель: $embedStatus", color = Color(0xFFB39DDB), fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "💡 Файл embeddinggemma-300m-qat-Q4_0.gguf (~190 МБ, Hugging Face: ggml-org/embeddinggemma-300M-GGUF). После загрузки нужно ПЕРЕЗАГРУЗИТЬ документы (🔄), чтобы они проиндексировались по смыслу.",
+                fontSize = 12.sp, color = Color(0xFF757575)
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = onPickEmbedModel,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF01579B)),
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("🔢 Выбрать эмбеддинговую GGUF", color = Color.White) }
+            Spacer(Modifier.height(12.dp))
             Button(
                 onClick = onOpenKnowledgeBase,
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6750A4)),
