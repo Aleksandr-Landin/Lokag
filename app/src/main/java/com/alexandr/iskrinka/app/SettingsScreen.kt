@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.alexandr.iskrinka.app.rag.RagEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -31,7 +32,6 @@ data class SettingItem(val key: String, val icon: String, val title: String)
 // === Главный экран настроек: список → подэкран ===
 @Composable
 fun SettingsScreen(
-    
     onBack: () -> Unit,
     isLmStudioMode: Boolean,
     onLmStudioModeChange: (Boolean) -> Unit,
@@ -60,84 +60,91 @@ fun SettingsScreen(
     onContextPtrChange: (Long) -> Unit,
     modelFile: File,
     statusText: String,
-    onStatusTextChange: (String) -> Unit
+    onStatusTextChange: (String) -> Unit,
+    ragEngine: RagEngine,
+    onOpenKnowledgeBase: () -> Unit
 ) {
     MaterialTheme(
-    colorScheme = darkColorScheme(
-        primary = Color(0xFF6750A4),
-        onPrimary = Color.White,
-        surface = Color(0xFF1E1E2E),
-        onSurface = Color(0xFFE0E0E0),
-        background = Color(0xFF0F0F1E),
-        onBackground = Color(0xFFE0E0E0)
-    )
-) {
-    // null = показываем список, иначе — конкретный подэкран
-    var activeSetting by remember { mutableStateOf<String?>(null) }
-
-    when (activeSetting) {
-        null -> SettingsMenu(onBack = onBack, onSelect = { activeSetting = it })
-
-        "PROMPT" -> PromptContent(
-            systemPromptInput = systemPromptInput,
-            onSystemPromptInputChange = onSystemPromptInputChange,
-            sharedPrefs = sharedPrefs,
-            onBack = { activeSetting = null }
+        colorScheme = darkColorScheme(
+            primary = Color(0xFF6750A4),
+            onPrimary = Color.White,
+            surface = Color(0xFF1E1E2E),
+            onSurface = Color(0xFFE0E0E0),
+            background = Color(0xFF0F0F1E),
+            onBackground = Color(0xFFE0E0E0)
         )
+    ) {
+        // null = показываем список, иначе — конкретный подэкран
+        var activeSetting by remember { mutableStateOf<String?>(null) }
 
-        "LOCAL_MODEL" -> LocalModelContent(
-            selectedModelFileName = selectedModelFileName,
-            modelFilePicker = modelFilePicker,
-            statusText = statusText,
-            onBack = { activeSetting = null }
-        )
+        when (activeSetting) {
+            null -> SettingsMenu(onBack = onBack, onSelect = { activeSetting = it })
 
-        "LM_STUDIO" -> LmStudioContent(
-            isLmStudioMode = isLmStudioMode,
-            onLmStudioModeChange = onLmStudioModeChange,
-            lmStudioIp = lmStudioIp,
-            onLmStudioIpChange = onLmStudioIpChange,
-            lmStudioPort = lmStudioPort,
-            onLmStudioPortChange = onLmStudioPortChange,
-            sharedPrefs = sharedPrefs,
-            onBack = { activeSetting = null }
-        )
+            "PROMPT" -> PromptContent(
+                systemPromptInput = systemPromptInput,
+                onSystemPromptInputChange = onSystemPromptInputChange,
+                sharedPrefs = sharedPrefs,
+                onBack = { activeSetting = null }
+            )
 
-        "PERFORMANCE" -> PerformanceContent(
-            contextSize = contextSize,
-            onContextSizeChange = onContextSizeChange,
-            threadsCount = threadsCount,
-            onThreadsCountChange = onThreadsCountChange,
-            gpuLayers = gpuLayers,
-            onGpuLayersChange = onGpuLayersChange,
-            historyLimit = historyLimit,
-            onHistoryLimitChange = onHistoryLimitChange,
-            maxTokens = maxTokens,
-            onMaxTokensChange = onMaxTokensChange,
-            sharedPrefs = sharedPrefs,
-            scope = scope,
-            llamaBridge = llamaBridge,
-            contextPtr = contextPtr,
-            onContextPtrChange = onContextPtrChange,
-            modelFile = modelFile,
-            onStatusTextChange = onStatusTextChange,
-            onBack = { activeSetting = null }
-        )
+            "LOCAL_MODEL" -> LocalModelContent(
+                selectedModelFileName = selectedModelFileName,
+                modelFilePicker = modelFilePicker,
+                statusText = statusText,
+                onBack = { activeSetting = null }
+            )
 
-        "ABOUT" -> AboutScreen(onBack = { activeSetting = null })
+            "LM_STUDIO" -> LmStudioContent(
+                isLmStudioMode = isLmStudioMode,
+                onLmStudioModeChange = onLmStudioModeChange,
+                lmStudioIp = lmStudioIp,
+                onLmStudioIpChange = onLmStudioIpChange,
+                lmStudioPort = lmStudioPort,
+                onLmStudioPortChange = onLmStudioPortChange,
+                sharedPrefs = sharedPrefs,
+                onBack = { activeSetting = null }
+            )
 
-        else -> PlaceholderContent(
-            title = when (activeSetting) {
-                "GENERATION" -> "🎛️ Настройки генерации"
-                "RAG" -> "📚 База знаний (RAG)"
-                "LOGS" -> "📋 Логи"
-                "DATA" -> "🗑️ Управление данными"
-                else -> "⚙️ Настройки"
-            },
-            onBack = { activeSetting = null }
-        )
+            "PERFORMANCE" -> PerformanceContent(
+                contextSize = contextSize,
+                onContextSizeChange = onContextSizeChange,
+                threadsCount = threadsCount,
+                onThreadsCountChange = onThreadsCountChange,
+                gpuLayers = gpuLayers,
+                onGpuLayersChange = onGpuLayersChange,
+                historyLimit = historyLimit,
+                onHistoryLimitChange = onHistoryLimitChange,
+                maxTokens = maxTokens,
+                onMaxTokensChange = onMaxTokensChange,
+                sharedPrefs = sharedPrefs,
+                scope = scope,
+                llamaBridge = llamaBridge,
+                contextPtr = contextPtr,
+                onContextPtrChange = onContextPtrChange,
+                modelFile = modelFile,
+                onStatusTextChange = onStatusTextChange,
+                onBack = { activeSetting = null }
+            )
+
+            "ABOUT" -> AboutScreen(onBack = { activeSetting = null })
+
+            "RAG" -> RagSettingsContent(
+                ragEngine = ragEngine,
+                onOpenKnowledgeBase = onOpenKnowledgeBase,
+                onBack = { activeSetting = null }
+            )
+
+            else -> PlaceholderContent(
+                title = when (activeSetting) {
+                    "GENERATION" -> "🎛️ Настройки генерации"
+                    "LOGS" -> "📋 Логи"
+                    "DATA" -> "🗑️ Управление данными"
+                    else -> "⚙️ Настройки"
+                },
+                onBack = { activeSetting = null }
+            )
+        }
     }
-}
 }
 
 // === Каркас любого подэкрана: градиентная шапка + прокручиваемый контент ===
@@ -394,6 +401,75 @@ fun PlaceholderContent(title: String, onBack: () -> Unit) {
         CardBlock {
             Text("🚧", fontSize = 48.sp, modifier = Modifier.fillMaxWidth().padding(16.dp))
             Text("Раздел в разработке.", color = Color(0xFFE0E0E0))
+        }
+    }
+}
+
+// === Подэкран: RAG и база знаний ===
+@Composable
+fun RagSettingsContent(
+    ragEngine: RagEngine,
+    onOpenKnowledgeBase: () -> Unit,
+    onBack: () -> Unit
+) {
+    val prefs = ragEngine.getRagPrefs()
+    var topK by remember { mutableStateOf(prefs.getInt("rag_top_k", 3).toFloat()) }
+    var chunkSize by remember { mutableStateOf(prefs.getInt("rag_chunk_size", 400).toFloat()) }
+    var maxPromptChars by remember { mutableStateOf(prefs.getInt("rag_max_prompt_chars", 1500).toFloat()) }
+
+    ScreenShell(title = "📚 RAG и база знаний", onBack = onBack) {
+        CardBlock {
+            Text("Общие настройки", color = Color(0xFFB39DDB), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "💡 Применяются только при добавлении нового документа. Для уже загруженных — используй индивидуальные настройки (кнопка ⚙️ в списке баз).",
+                fontSize = 13.sp, color = Color(0xFF757575)
+            )
+            Spacer(Modifier.height(16.dp))
+
+            Text("Чанков в запросе (topK): ${topK.toInt()}", color = Color(0xFFE0E0E0))
+            Slider(
+                value = topK,
+                onValueChange = { topK = it },
+                valueRange = 1f..8f,
+                steps = 6,
+                onValueChangeFinished = {
+                    prefs.edit().putInt("rag_top_k", topK.toInt()).apply()
+                }
+            )
+            Spacer(Modifier.height(8.dp))
+
+            Text("Размер чанка (символов): ${chunkSize.toInt()}", color = Color(0xFFE0E0E0))
+            Slider(
+                value = chunkSize,
+                onValueChange = { chunkSize = it },
+                valueRange = 200f..800f,
+                steps = 11,
+                onValueChangeFinished = {
+                    prefs.edit().putInt("rag_chunk_size", chunkSize.toInt()).apply()
+                }
+            )
+            Spacer(Modifier.height(8.dp))
+
+            Text("Макс. символов в промпте: ${maxPromptChars.toInt()}", color = Color(0xFFE0E0E0))
+            Slider(
+                value = maxPromptChars,
+                onValueChange = { maxPromptChars = it },
+                valueRange = 500f..3000f,
+                steps = 24,
+                onValueChangeFinished = {
+                    prefs.edit().putInt("rag_max_prompt_chars", maxPromptChars.toInt()).apply()
+                }
+            )
+            Spacer(Modifier.height(16.dp))
+
+            Button(
+                onClick = onOpenKnowledgeBase,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6750A4)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("📁 Управление базами знаний", color = Color.White)
+            }
         }
     }
 }
