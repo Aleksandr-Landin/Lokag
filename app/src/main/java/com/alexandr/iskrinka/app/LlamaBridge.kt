@@ -1,4 +1,5 @@
 package com.alexandr.iskrinka.app
+
 // --- МОСТ ДЛЯ C++ ДВИЖКА ---
 interface LlamaCallback {
     fun onToken(token: String)
@@ -14,6 +15,12 @@ class LlamaBridge {
     ): String
     external fun generateStream(contextPtr: Long, prompt: String, maxTokens: Int, callback: LlamaCallback)
     external fun freeModel(contextPtr: Long)
+
+    // === EMBEDDINGS ===
+    external fun loadEmbedModel(modelPath: String, nThreads: Int): Long
+    external fun embedText(contextPtr: Long, text: String): FloatArray?
+    external fun embedDim(contextPtr: Long): Int
+    external fun freeEmbedModel(contextPtr: Long)
 
     companion object {
         init { System.loadLibrary("lokagllm") }
