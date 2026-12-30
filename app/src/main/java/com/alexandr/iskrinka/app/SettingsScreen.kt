@@ -26,10 +26,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-// === Пункт меню настроек ===
 data class SettingItem(val key: String, val icon: String, val title: String)
 
-// === Главный экран настроек: список → подэкран ===
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
@@ -74,7 +72,6 @@ fun SettingsScreen(
             onBackground = Color(0xFFE0E0E0)
         )
     ) {
-        // null = показываем список, иначе — конкретный подэкран
         var activeSetting by remember { mutableStateOf<String?>(null) }
 
         when (activeSetting) {
@@ -147,7 +144,6 @@ fun SettingsScreen(
     }
 }
 
-// === Каркас любого подэкрана: градиентная шапка + прокручиваемый контент ===
 @Composable
 fun ScreenShell(
     title: String,
@@ -183,7 +179,6 @@ fun ScreenShell(
     }
 }
 
-// === Карточка-контейнер под элементы ===
 @Composable
 fun CardBlock(content: @Composable ColumnScope.() -> Unit) {
     Column(
@@ -196,7 +191,6 @@ fun CardBlock(content: @Composable ColumnScope.() -> Unit) {
     )
 }
 
-// === Список из 9 пунктов ===
 @Composable
 fun SettingsMenu(onBack: () -> Unit, onSelect: (String) -> Unit) {
     val groups = listOf(
@@ -243,7 +237,6 @@ fun SettingsMenu(onBack: () -> Unit, onSelect: (String) -> Unit) {
     }
 }
 
-// === Подэкран: Локальная модель (выбор файла GGUF) ===
 @Composable
 fun LocalModelContent(
     selectedModelFileName: String,
@@ -272,7 +265,6 @@ fun LocalModelContent(
     }
 }
 
-// === Подэкран: Производительность (логика сохранения из старого диалога) ===
 @Composable
 fun PerformanceContent(
     contextSize: String, onContextSizeChange: (String) -> Unit,
@@ -330,7 +322,6 @@ fun PerformanceContent(
     }
 }
 
-// === Подэкран: LM Studio ===
 @Composable
 fun LmStudioContent(
     isLmStudioMode: Boolean, onLmStudioModeChange: (Boolean) -> Unit,
@@ -366,7 +357,6 @@ fun LmStudioContent(
     }
 }
 
-// === Подэкран: Системный промпт ===
 @Composable
 fun PromptContent(
     systemPromptInput: String,
@@ -394,7 +384,6 @@ fun PromptContent(
     }
 }
 
-// === Заглушка для будущих разделов ===
 @Composable
 fun PlaceholderContent(title: String, onBack: () -> Unit) {
     ScreenShell(title = title, onBack = onBack) {
