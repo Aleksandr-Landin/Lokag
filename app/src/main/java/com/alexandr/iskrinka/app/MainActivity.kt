@@ -1,7 +1,6 @@
 package com.alexandr.iskrinka.app
 
 import android.content.Context
-
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
@@ -12,16 +11,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-
 import androidx.compose.foundation.shape.RoundedCornerShape
-
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.List
-
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,22 +28,17 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-
 import androidx.documentfile.provider.DocumentFile
 import com.alexandr.iskrinka.app.rag.KnowledgeBase
 import com.alexandr.iskrinka.app.rag.RagEngine
 import kotlinx.coroutines.Dispatchers
-
-
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
 import java.io.File
 import java.util.*
 
-
-
 data class ChatMessage(val isUser: Boolean, val text: String)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,9 +51,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-
-
-
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -355,17 +342,6 @@ fun IskrinkaChatScreen() {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Text("ИСКр\nинка\n💙", fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 18.sp)
             Spacer(modifier = Modifier.width(8.dp))
-            // Кнопка базы знаний
-            val activeBases = ragEngine.getAllBases().filter { it.isActive }
-            IconButton(onClick = {
-                refreshTrigger++
-                showKbDialog = true
-            }) {
-                Text(
-                    if (activeBases.isNotEmpty()) "📚 (${activeBases.size})" else "📚",
-                    fontSize = 20.sp
-                )
-            }
             // Кнопка очистки чата
             IconButton(onClick = {
                 if (!isGenerating) {
@@ -441,45 +417,43 @@ fun IskrinkaChatScreen() {
             }
         }
     }
-
-    
     
      // Диалог настроек
     if (currentScreen == "SETTINGS") {
-    SettingsScreen(
-        onBack = { currentScreen = "CHAT" },
-        isLmStudioMode = isLmStudioMode,
-        onLmStudioModeChange = { isLmStudioMode = it },
-        lmStudioIp = lmStudioIp,
-        onLmStudioIpChange = { lmStudioIp = it },
-        lmStudioPort = lmStudioPort,
-        onLmStudioPortChange = { lmStudioPort = it },
-        contextSize = contextSize,
-        onContextSizeChange = { contextSize = it },
-        threadsCount = threadsCount,
-        onThreadsCountChange = { threadsCount = it },
-        gpuLayers = gpuLayers,
-        onGpuLayersChange = { gpuLayers = it },
-        historyLimit = historyLimit,
-        onHistoryLimitChange = { historyLimit = it },
-        maxTokens = maxTokens,
-        onMaxTokensChange = { maxTokens = it },
-        systemPromptInput = systemPromptInput,
-        onSystemPromptInputChange = { systemPromptInput = it },
-        selectedModelFileName = selectedModelFileName,
-        modelFilePicker = modelFilePicker,
-        sharedPrefs = sharedPrefs,
-        scope = scope,
-        llamaBridge = llamaBridge,
-        contextPtr = contextPtr,
-        onContextPtrChange = { contextPtr = it },
-        modelFile = modelFile,
-        statusText = statusText,
-        onStatusTextChange = { statusText = it }
-    )
-}
-
-    
+        SettingsScreen(
+            onBack = { currentScreen = "CHAT" },
+            isLmStudioMode = isLmStudioMode,
+            onLmStudioModeChange = { isLmStudioMode = it },
+            lmStudioIp = lmStudioIp,
+            onLmStudioIpChange = { lmStudioIp = it },
+            lmStudioPort = lmStudioPort,
+            onLmStudioPortChange = { lmStudioPort = it },
+            contextSize = contextSize,
+            onContextSizeChange = { contextSize = it },
+            threadsCount = threadsCount,
+            onThreadsCountChange = { threadsCount = it },
+            gpuLayers = gpuLayers,
+            onGpuLayersChange = { gpuLayers = it },
+            historyLimit = historyLimit,
+            onHistoryLimitChange = { historyLimit = it },
+            maxTokens = maxTokens,
+            onMaxTokensChange = { maxTokens = it },
+            systemPromptInput = systemPromptInput,
+            onSystemPromptInputChange = { systemPromptInput = it },
+            selectedModelFileName = selectedModelFileName,
+            modelFilePicker = modelFilePicker,
+            sharedPrefs = sharedPrefs,
+            scope = scope,
+            llamaBridge = llamaBridge,
+            contextPtr = contextPtr,
+            onContextPtrChange = { contextPtr = it },
+            modelFile = modelFile,
+            statusText = statusText,
+            onStatusTextChange = { statusText = it },
+            ragEngine = ragEngine,
+            onOpenKnowledgeBase = { showKbDialog = true }
+        )
+    }
     
     // Диалог базы знаний
     if (showKbDialog) {
@@ -500,5 +474,3 @@ fun IskrinkaChatScreen() {
         LogDialog(context, appLogFile, nativeLogFile) { showLogDialog = false }
     }
 }
-
-
