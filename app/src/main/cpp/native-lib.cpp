@@ -248,6 +248,105 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
     llama_sampler_free(smpl);
 }
 
+// ==================== EMBEDDINGS ====================
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_alexandr_iskrinka_app_LlamaBridge_loadEmbedModel(JNIEnv *env, jobject, jstring modelPath, jint nThreads) {
+    const char *path = env->GetStringUTFChars(modelPath, nullptr);
+    if (!g_backend_initialized) {
+        llama_backend_init();
+        g_backend_initialized = true;
+        LOGI("Backend initialized (embed)");
+    }
+    LOGI("Loading embed model: %s (threads=%d)", path, nThreads);
+    llama_model_params mp = llama_model_default_params();
+    mp.n_gpu_layers = 0;
+    llama_model *model = llama_model_load_from_file(path, mp);
+    env->ReleaseStringUTFChars(modelPath, path);
+    if (model == nullptr) { LOGE("Failed to load embed model"); return 0; }
+
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = 2048;
+    cp.n_threads = nThreads;
+    cp.n_threads_batch = nThreads;
+    cp.n_batch = 512;
+    cp.n_ubatch = 512;
+    cp.embeddings = true;   // ← ключевой флаг!
+    llama_context *ctx = llama_init_from_model(model, cp);
+    if (ctx == nullptr) { LOGE("Failed to create embed ctx"); llama_model_free(model); return 0; }
+
+    ModelContext *mc = new ModelContext{model, ctx, 2048};
+    LOGI("Embed model loaded OK, dim=%d", llama_n_embd(model));
+    return reinterpret_cast<jlong>(mc);
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_alexandr_iskrinka_app_LlamaBridge_embedText(JNIEnv *env, jobject, jlong contextPtr, jstring text) {
+    if (contextPtr == 0) return nullptr;
+    ModelContext *mc = reinterpret_cast<ModelContext *>(contextPtr);
+    llama_context *ctx = mc->ctx;
+    const llama_vocab *vocab = llama_model_get_vocab(mc->model);
+
+    const char *chars = env->GetStringUTFChars(text, nullptr);
+    std::string s(chars);
+    env->ReleaseStringUTFChars(text, chars);
+
+    std::vector<llama_token> tokens(s.length() + 8);
+    int n = llama_tokenize(vocab, s.c_str(), s.length(), tokens.data(), tokens.size(), true, true);
+    if (n < 0) { tokens.resize(-n); n = llama_tokenize(vocab, s.c_str(), s.length(), tokens.data(), tokens.size(), true, true); }
+    if (n <= 0) return nullptr;
+    if (n > mc->n_ctx - 4) n = mc->n_ctx - 4;
+    tokens.resize(n);
+
+    llama_memory_seq_rm(llama_get_memory(ctx), 0, 0, -1);
+
+    llama_batch batch = llama_batch_init(n, 0, 1);
+    batch.n_tokens = n;
+    for (int i = 0; i < n; i++) {
+        batch.token[i] = tokens[i];
+        batch.pos[i] = i;
+        batch.n_seq_id[i] = 1;
+        batch.seq_id[i][0] = 0;
+        batch.logits[i] = (i == n - 1);
+    }
+    if (llama_decode(ctx, batch) != 0) { LOGE("embed decode failed"); llama_batch_free(batch); return nullptr; }
+    llama_batch_free(batch);
+
+    const float *emb = llama_get_embeddings(ctx);
+    if (emb == nullptr) { LOGE("No embeddings returned"); return nullptr; }
+
+    int dim = llama_n_embd(mc->model);
+    // L2-нормализация: тогда поиск = просто скалярное произведение
+    std::vector<float> out(dim);
+    float norm = 0;
+    for (int i = 0; i < dim; i++) norm += emb[i] * emb[i];
+    norm = sqrtf(norm);
+    if (norm < 1e-8f) norm = 1.0f;
+    for (int i = 0; i < dim; i++) out[i] = emb[i] / norm;
+
+    jfloatArray arr = env->NewFloatArray(dim);
+    env->SetFloatArrayRegion(arr, 0, dim, out.data());
+    return arr;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_alexandr_iskrinka_app_LlamaBridge_embedDim(JNIEnv *, jobject, jlong contextPtr) {
+    if (contextPtr == 0) return 0;
+    ModelContext *mc = reinterpret_cast<ModelContext *>(contextPtr);
+    return llama_n_embd(mc->model);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_alexandr_iskrinka_app_LlamaBridge_freeEmbedModel(JNIEnv *, jobject, jlong contextPtr) {
+    if (contextPtr != 0) {
+        ModelContext *mc = reinterpret_cast<ModelContext *>(contextPtr);
+        LOGI("Freeing embed model");
+        if (mc->ctx) llama_free(mc->ctx);
+        if (mc->model) llama_model_free(mc->model);
+        delete mc;
+        // llama_backend_free НЕ трогаем — основная модель ещё жива!
+    }
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_alexandr_iskrinka_app_LlamaBridge_freeModel(JNIEnv *, jobject, jlong contextPtr) {
     if (contextPtr != 0) {
