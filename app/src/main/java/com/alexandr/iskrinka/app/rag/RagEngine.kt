@@ -8,7 +8,13 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.nio.charset.Charset
 import java.util.zip.ZipInputStream
@@ -31,6 +37,12 @@ data class Chunk(
 class RagEngine(private val context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("rag_prefs", Context.MODE_PRIVATE)
     private val chunkCache = mutableMapOf<String, List<Chunk>>()
+    private val embCache = mutableMapOf<String, Pair<Int, Array<FloatArray>>>()
+
+    // Внедряется из MainActivity: (текст) -> вектор или null
+    @Volatile var embedder: ((String) -> FloatArray?)? = null
+    private val minSimilarity = 0.30f  // порог: ниже — контекст не берём вообще
+
     private var pdfBoxInitialized = false
 
     // --- ОБЩИЕ НАСТРОЙКИ RAG ---
@@ -61,6 +73,7 @@ class RagEngine(private val context: Context) {
         saveBase(updated)
         // Очищаем кэш, чтобы при следующем поиске чанки перестроились
         chunkCache.remove(id)
+        embCache.remove(id)
     }
 
     private fun ensurePdfBoxReady() {
@@ -134,6 +147,7 @@ class RagEngine(private val context: Context) {
         editor.putStringSet("base_ids", ids)
         editor.apply()
         chunkCache.remove(id)
+        embCache.remove(id)
         context.filesDir.listFiles()
             ?.filter { it.name == "rag_$id" || it.name.startsWith("rag_$id.") }
             ?.forEach { it.delete() }
@@ -204,7 +218,7 @@ class RagEngine(private val context: Context) {
         return ""
     }
 
-    suspend fun loadAndChunkBase(id: String, file: File): Int = withContext(Dispatchers.IO) {
+    suspend fun loadAndChunkBase(id: String, file: File, onProgress: ((Int, Int) -> Unit)? = null): Int = withContext(Dispatchers.IO) {
         try {
             val text = readFileSync(file)
             Log.d("RagEngine", "Read ${text.length} chars from ${file.name}")
@@ -222,6 +236,28 @@ class RagEngine(private val context: Context) {
             Log.d("RagEngine", "Created ${chunks.size} chunks (size=$chunkSize)")
             chunkCache[id] = chunks
             saveBase(base.copy(chunkCount = chunks.size))
+
+            // === Индексация эмбеддингами (если модель подключена) ===
+            val embedder = this.embedder
+            if (embedder != null) {
+                val vecs = ArrayList<FloatArray>(chunks.size)
+                var dim = 0
+                var failed = false
+                for ((i, c) in chunks.withIndex()) {
+                    onProgress?.invoke(i + 1, chunks.size)
+                    val v = embedder(c.text.take(1500))
+                    if (v == null || v.isEmpty()) { failed = true; break }
+                    if (dim == 0) dim = v.size
+                    if (v.size != dim) { failed = true; break }
+                    vecs.add(v)
+                }
+                if (!failed && dim > 0) {
+                    saveEmbeddings(id, dim, vecs)
+                    Log.d("RagEngine", "Embeddings saved: ${vecs.size} x $dim")
+                } else {
+                    Log.e("RagEngine", "Embedding indexing failed, keyword fallback")
+                }
+            }
             chunks.size
         } catch (e: Exception) {
             Log.e("RagEngine", "Chunking error: ${e.message}")
@@ -284,15 +320,42 @@ class RagEngine(private val context: Context) {
     // --- ПОИСК С ЛИМИТОМ ПРОМПТА ---
     fun search(query: String, activeBases: List<KnowledgeBase>): List<Chunk> {
         if (activeBases.isEmpty() || query.isBlank()) return emptyList()
-        val keywords = extractKeywords(query)
-        if (keywords.isEmpty()) return emptyList()
-
         val maxPromptChars = getRagMaxPromptChars()
         val defaultTopK = getRagTopK()
-        val scoredChunks = mutableListOf<Pair<Chunk, Int>>()
 
+        // 1) СЕМАНТИЧЕСКИЙ ПОИСК (если эмбеддинги есть)
+        val embedder = this.embedder
+        if (embedder != null) {
+            val qv = embedder(query)
+            if (qv != null && qv.isNotEmpty()) {
+                val scored = mutableListOf<Pair<Chunk, Float>>()
+                for (base in activeBases) {
+                    val chunks = chunkCache[base.id]
+                        ?: loadChunksFromDisk(base)?.also { chunkCache[base.id] = it }
+                        ?: continue
+                    val emb = loadEmbeddings(base) ?: continue
+                    if (emb.second.size != chunks.size) continue // индекс устарел — перережь чанки
+                    for ((i, chunk) in chunks.withIndex()) {
+                        val v = emb.second[i]
+                        if (v.size != qv.size) continue
+                        val sim = dot(qv, v)
+                        if (sim >= minSimilarity) scored.add(chunk to sim)
+                    }
+                }
+                if (scored.isNotEmpty()) {
+                    val sorted = scored.sortedByDescending { it.second }.map { it.first }
+                    return limitChunks(sorted, maxPromptChars, defaultTopK)
+                }
+                // ничего не найдено по смыслу → пустой список (не гадаем по ключевым словам!)
+                return emptyList()
+            }
+        }
+
+        // 2) ФОЛБЭК: поиск по ключевым словам
+        val keywords = extractKeywords(query)
+        if (keywords.isEmpty()) return emptyList()
+        val scoredChunks = mutableListOf<Pair<Chunk, Int>>()
         for (base in activeBases) {
-            val topK = getEffectiveTopK(base)
             val chunks = chunkCache[base.id]
                 ?: loadChunksFromDisk(base)?.also { chunkCache[base.id] = it }
                 ?: continue
@@ -306,19 +369,53 @@ class RagEngine(private val context: Context) {
                 if (score > 0) scoredChunks.add(Pair(chunk, score))
             }
         }
-
         val sorted = scoredChunks.sortedByDescending { it.second }.map { it.first }
+        return limitChunks(sorted, maxPromptChars, defaultTopK)
+    }
 
-        // Обрезаем по лимиту промпта
-        val limited = mutableListOf<Chunk>()
-        var totalChars = 0
-        for (chunk in sorted) {
-            if (totalChars + chunk.text.length > maxPromptChars) break
-            limited.add(chunk)
-            totalChars += chunk.text.length
+    private fun limitChunks(chunks: List<Chunk>, maxChars: Int, topK: Int): List<Chunk> {
+        val res = ArrayList<Chunk>()
+        var total = 0
+        for (c in chunks) {
+            if (res.size >= topK) break
+            if (total + c.text.length > maxChars) break
+            res.add(c); total += c.text.length
         }
+        return res
+    }
 
-        return limited.take(defaultTopK)
+    private fun dot(a: FloatArray, b: FloatArray): Float {
+        var s = 0f
+        for (i in a.indices) s += a[i] * b[i]
+        return s
+    }
+
+    private fun embFile(id: String): File = File(context.filesDir, "rag_$id.emb")
+
+    private fun saveEmbeddings(id: String, dim: Int, vecs: List<FloatArray>) {
+        DataOutputStream(BufferedOutputStream(FileOutputStream(embFile(id)))).use { dos ->
+            dos.writeInt(dim)
+            dos.writeInt(vecs.size)
+            for (v in vecs) for (f in v) dos.writeFloat(f)
+        }
+    }
+
+    private fun loadEmbeddings(base: KnowledgeBase): Pair<Int, Array<FloatArray>>? {
+        embCache[base.id]?.let { return it }
+        val f = embFile(base.id)
+        if (!f.exists()) return null
+        return try {
+            DataInputStream(BufferedInputStream(FileInputStream(f))).use { dis ->
+                val dim = dis.readInt()
+                val n = dis.readInt()
+                val vecs = Array(n) { FloatArray(dim) }
+                for (i in 0 until n) for (j in 0 until dim) vecs[i][j] = dis.readFloat()
+                Pair(dim, vecs).also { embCache[base.id] = it }
+            }
+        } catch (e: Exception) {
+            Log.e("RagEngine", "emb load error: ${e.message}")
+            null
+        }
     }
 
     private fun loadChunksFromDisk(base: KnowledgeBase): List<Chunk>? {
