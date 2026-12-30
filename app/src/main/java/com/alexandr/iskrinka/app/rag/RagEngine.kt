@@ -342,4 +342,6 @@ class RagEngine(private val context: Context) {
             .filter { it.length >= 3 && !stopWords.contains(it) }
             .distinct()
     }
+
+    fun getRagPrefs(): SharedPreferences = prefs
 }
