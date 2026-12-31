@@ -28,6 +28,7 @@ fun KnowledgeBaseDialog(
     addKbFilePickerLauncher: ManagedActivityResultLauncher<String, Uri?>,
     updateKbFilePickerLauncher: ManagedActivityResultLauncher<String, Uri?>,
     ragEngine: RagEngine,
+    isProcessing: Boolean,
     onDismiss: () -> Unit
 ) {
     if (!showKbDialog) return
@@ -46,9 +47,10 @@ fun KnowledgeBaseDialog(
             Column(modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
                 Button(
                     onClick = { addKbFilePickerLauncher.launch("*/*") },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !isProcessing
                 ) {
-                    Text("➕ Добавить новый файл (TXT, MD, PDF, DOCX)")
+                    Text(if (isProcessing) "⏳ Обработка..." else "➕ Добавить новый файл (TXT, MD, PDF, DOCX)")
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 
@@ -82,7 +84,7 @@ fun KnowledgeBaseDialog(
                                 }
                             }
                             
-                            // Кнопка индивидуальных настроек (добавлено)
+                            // Кнопка индивидуальных настроек
                             IconButton(onClick = { showSettingsForBase = base }) {
                                 Icon(Icons.Default.Settings, contentDescription = "Настройки чанкинга")
                             }
@@ -111,7 +113,7 @@ fun KnowledgeBaseDialog(
         }
     )
 
-    // Диалог индивидуальных настроек базы (добавлено)
+    // Диалог индивидуальных настроек базы
     if (showSettingsForBase != null) {
         BaseSettingsDialog(
             base = showSettingsForBase!!,
