@@ -245,8 +245,12 @@ class RagEngine(private val context: Context) {
                 val vecs = ArrayList<FloatArray>(chunks.size)
                 var dim = 0
                 var failed = false
+                var failedAt = -1
                 for ((i, c) in chunks.withIndex()) {
-                    onProgress?.invoke(i + 1, chunks.size)
+                    if (i % 100 == 0) {
+                        AppLogger.log("Индексация: прогресс $i/${chunks.size}")
+                        onProgress?.invoke(i + 1, chunks.size)
+                    }
                     val v = embedder(c.text.take(1500))
                     if (v == null || v.isEmpty()) { failed = true; break }
                     if (dim == 0) dim = v.size
