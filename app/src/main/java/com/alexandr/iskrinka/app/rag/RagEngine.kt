@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.alexandr.iskrinka.app.AppLogger
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
@@ -238,7 +239,8 @@ class RagEngine(private val context: Context) {
             saveBase(base.copy(chunkCount = chunks.size))
 
             // === Индексация эмбеддингами (если модель подключена) ===
-            val embedder = this@RagEngine.embedder   // ← ИСПРАВЛЕНО: this@RagEngine вместо this
+            val embedder = this@RagEngine.embedder
+            AppLogger.log("Индексация: embedder=${embedder != null}, чанков=${chunks.size}")
             if (embedder != null) {
                 val vecs = ArrayList<FloatArray>(chunks.size)
                 var dim = 0
@@ -253,9 +255,9 @@ class RagEngine(private val context: Context) {
                 }
                 if (!failed && dim > 0) {
                     saveEmbeddings(id, dim, vecs)
-                    Log.d("RagEngine", "Embeddings saved: ${vecs.size} x $dim")
+                    AppLogger.log("Embeddings saved: ${vecs.size} x $dim")
                 } else {
-                    Log.e("RagEngine", "Embedding indexing failed, keyword fallback")
+                    AppLogger.log("Embedding indexing FAILED, keyword fallback")
                 }
             }
             chunks.size
@@ -329,19 +331,23 @@ class RagEngine(private val context: Context) {
             val qv = embedder(query)
             if (qv != null && qv.isNotEmpty()) {
                 val scored = mutableListOf<Pair<Chunk, Float>>()
+                var maxSim = -1f
                 for (base in activeBases) {
                     val chunks = chunkCache[base.id]
                         ?: loadChunksFromDisk(base)?.also { chunkCache[base.id] = it }
                         ?: continue
-                    val emb = loadEmbeddings(base) ?: continue
-                    if (emb.second.size != chunks.size) continue // индекс устарел — перережь чанки
+                    val emb = loadEmbeddings(base)
+                    if (emb == null) { AppLogger.log("search: нет .emb у ${base.name}"); continue }
+                    if (emb.second.size != chunks.size) { AppLogger.log("search: индекс устарел у ${base.name}"); continue }
                     for ((i, chunk) in chunks.withIndex()) {
                         val v = emb.second[i]
                         if (v.size != qv.size) continue
                         val sim = dot(qv, v)
+                        if (sim > maxSim) maxSim = sim
                         if (sim >= minSimilarity) scored.add(chunk to sim)
                     }
                 }
+                AppLogger.log("search: найдено=${scored.size}, maxSim=$maxSim, порог=$minSimilarity")
                 if (scored.isNotEmpty()) {
                     val sorted = scored.sortedByDescending { it.second }.map { it.first }
                     return limitChunks(sorted, maxPromptChars, defaultTopK)
