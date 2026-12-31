@@ -42,7 +42,7 @@ class RagEngine(private val context: Context) {
 
     // Внедряется из MainActivity: (текст) -> вектор или null
     @Volatile var embedder: ((String) -> FloatArray?)? = null
-    private val minSimilarity = 0.30f  // порог: ниже — контекст не берём вообще
+    private val minSimilarity = 0.20f  // порог: ниже — контекст не берём вообще (снижено с 0.30f для маленьких моделей)
 
     private var pdfBoxInitialized = false
 
@@ -325,6 +325,7 @@ class RagEngine(private val context: Context) {
 
     // --- ПОИСК С ЛИМИТОМ ПРОМПТА ---
     fun search(query: String, activeBases: List<KnowledgeBase>): List<Chunk> {
+        AppLogger.log("RAG search: query='$query', bases=${activeBases.size}, embedder=${embedder != null}")
         if (activeBases.isEmpty() || query.isBlank()) return emptyList()
         val maxPromptChars = getRagMaxPromptChars()
         val defaultTopK = getRagTopK()
@@ -351,6 +352,7 @@ class RagEngine(private val context: Context) {
                         if (sim >= minSimilarity) scored.add(chunk to sim)
                     }
                 }
+                AppLogger.log("RAG scored=${scored.size}, maxSim=$maxSim")
                 AppLogger.log("search: найдено=${scored.size}, maxSim=$maxSim, порог=$minSimilarity")
                 if (scored.isNotEmpty()) {
                     val sorted = scored.sortedByDescending { it.second }.map { it.first }
