@@ -354,10 +354,10 @@ fun IskrinkaChatScreen() {
                     client.generateStream(historyPairs, finalSystemPrompt, currentMaxTokens, object : LlamaCallback {
                         override fun onToken(token: String) {
                             builder.append(token)
-                            val clean = builder.toString()
-                                .replace(Regex("(think>)[\\s\\S]*?(</think>)"), "")
-                                .replace(Regex("(think>)[\\s\\S]*"), "")
-                                .trim()
+                            if (builder.length <= 200) {
+                                AppLogger.log("onToken: '${token}' -> builder='${builder.toString().take(200)}'")
+                            }
+                            val clean = builder.toString().trim()
                             scope.launch(Dispatchers.Main) {
                                 messages[assistantIndex] = ChatMessage(false, clean)
                             }
@@ -387,10 +387,10 @@ fun IskrinkaChatScreen() {
                         llamaBridge.generateStream(contextPtr, prompt, currentMaxTokens, object : LlamaCallback {
                             override fun onToken(token: String) {
                                 builder.append(token)
-                                val clean = builder.toString()
-                                    .replace(Regex("(think>)[\\s\\S]*?(</think>)"), "")
-                                    .replace(Regex("(think>)[\\s\\S]*"), "")
-                                    .trim()
+                                if (builder.length <= 200) {
+                                    AppLogger.log("onToken: '${token}' -> builder='${builder.toString().take(200)}'")
+                                }
+                                val clean = builder.toString().trim()
                                 scope.launch(Dispatchers.Main) {
                                     messages[assistantIndex] = ChatMessage(false, clean)
                                 }
