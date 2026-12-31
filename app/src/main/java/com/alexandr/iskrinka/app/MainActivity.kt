@@ -69,6 +69,12 @@ fun IskrinkaChatScreen() {
     var showKbDialog by remember { mutableStateOf(false) }
     var refreshTrigger by remember { mutableStateOf(0) }
     var baseToUpdateId by remember { mutableStateOf<String?>(null) }
+    
+    // === СОСТОЯНИЯ ДЛЯ ПРОГРЕССА ОБРАБОТКИ ФАЙЛА ===
+    var isProcessing by remember { mutableStateOf(false) }
+    var chunkProgress by remember { mutableStateOf(0) }
+    var chunkTotal by remember { mutableStateOf(0) }
+    var processingMessage by remember { mutableStateOf("") }
 
     // === НАСТРОЙКИ LLM ===
     var systemPromptInput by remember {
@@ -189,6 +195,11 @@ fun IskrinkaChatScreen() {
         if (uri != null) {
             scope.launch {
                 try {
+                    isProcessing = true
+                    chunkProgress = 0
+                    chunkTotal = 0
+                    processingMessage = "Читаю файл..."
+                    
                     val fileName = DocumentFile.fromSingleUri(context, uri)?.name ?: uri.lastPathSegment ?: "unknown.txt"
                     val id = UUID.randomUUID().toString()
                     val ext = fileName.substringAfterLast('.', "txt").lowercase()
@@ -198,18 +209,31 @@ fun IskrinkaChatScreen() {
                     }
                     if (destFile.length() == 0L) {
                         Toast.makeText(context, "Ошибка: файл пуст", Toast.LENGTH_LONG).show()
+                        isProcessing = false
                         return@launch
                     }
                     val newBase = KnowledgeBase(id, fileName, fileName, true, 0)
                     ragEngine.saveBase(newBase)
-                    val chunkCount = ragEngine.loadAndChunkBase(id, destFile)
+                    
+                    processingMessage = "Разбиваю на чанки..."
+                    val chunkCount = ragEngine.loadAndChunkBase(id, destFile) { current, total ->
+                        chunkProgress = current
+                        chunkTotal = total
+                        processingMessage = "Обработка чанка $current из $total"
+                    }
+                    
                     if (chunkCount > 0) {
+                        processingMessage = "✅ Готово! Чанков: $chunkCount"
                         Toast.makeText(context, "✅ База добавлена, чанков: $chunkCount", Toast.LENGTH_LONG).show()
                     } else {
+                        processingMessage = "⚠️ Файл не удалось разбить на чанки"
                         Toast.makeText(context, "⚠️ Файл не удалось разбить на чанки", Toast.LENGTH_LONG).show()
                     }
+                    isProcessing = false
                     refreshTrigger++
                 } catch (e: Exception) {
+                    isProcessing = false
+                    processingMessage = "Ошибка: ${e.message}"
                     Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
@@ -470,6 +494,43 @@ fun IskrinkaChatScreen() {
         }
     }
     
+    // Диалог прогресса обработки файла
+    if (isProcessing) {
+        AlertDialog(
+            onDismissRequest = { /* Не закрывается, пока идёт обработка */ },
+            title = { Text("⏳ Обработка файла") },
+            text = {
+                Column {
+                    Text(processingMessage, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(modifier = Modifier.height(16.dp))
+                    if (chunkTotal > 0) {
+                        LinearProgressIndicator(
+                            progress = { chunkProgress.toFloat() / chunkTotal.toFloat() },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            "${chunkProgress} / $chunkTotal чанков",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                // Кнопка неактивна во время обработки
+            }
+        )
+    }
+
     // Диалог настроек
     if (currentScreen == "SETTINGS") {
         SettingsScreen(
@@ -520,6 +581,7 @@ fun IskrinkaChatScreen() {
             addKbFilePickerLauncher = addKbFilePickerLauncher,
             updateKbFilePickerLauncher = updateKbFilePickerLauncher,
             ragEngine = ragEngine,
+            isProcessing = isProcessing,
             onDismiss = { showKbDialog = false }
         )
     }
