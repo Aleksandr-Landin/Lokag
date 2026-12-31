@@ -260,6 +260,7 @@ Java_com_alexandr_iskrinka_app_LlamaBridge_generateStream(JNIEnv *env, jobject, 
         if (llama_decode(ctx, gen_batch) != 0) { LOGE("llama_decode failed at step %d", i); break; }
         n_pos++;
         generated++;
+        if (generated % 50 == 0) LOGI("Generated %d tokens so far...", generated);
     }
     if (!token_buffer.empty()) {
         jstring jstr = env->NewStringUTF(token_buffer.c_str());
