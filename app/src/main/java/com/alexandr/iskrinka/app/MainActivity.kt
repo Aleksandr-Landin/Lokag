@@ -219,7 +219,6 @@ fun IskrinkaChatScreen() {
                         chunkTotal = total
                         processingMessage = "Обработка чанка $current из $total"
                     }
-                    if (embedPtr != 0L) { llamaBridge.freeEmbedModel(embedPtr); embedPtr = 0L }
                     if (chunkCount > 0) {
                         processingMessage = "✅ Готово! Чанков: $chunkCount"
                         Toast.makeText(context, "✅ База добавлена, чанков: $chunkCount", Toast.LENGTH_LONG).show()
@@ -251,7 +250,6 @@ fun IskrinkaChatScreen() {
                         destFile.outputStream().use { output -> input.copyTo(output) }
                     }
                     val chunkCount = ragEngine.loadAndChunkBase(id, destFile)
-                    if (embedPtr != 0L) { llamaBridge.freeEmbedModel(embedPtr); embedPtr = 0L }
                     Toast.makeText(context, "✅ База обновлена, чанков: $chunkCount", Toast.LENGTH_LONG).show()
                     refreshTrigger++
                 } catch (e: Exception) {
@@ -321,12 +319,7 @@ fun IskrinkaChatScreen() {
                 val activeBases = ragEngine.getAllBases().filter { it.isActive }
                 val ragContext = if (activeBases.isNotEmpty()) {
                     val chunks = withContext(Dispatchers.IO) { ragEngine.search(userText, activeBases) }
-                    // Освобождаем RAM для генерации
-                    if (embedPtr != 0L) {
-                        withContext(Dispatchers.IO) { llamaBridge.freeEmbedModel(embedPtr) }
-                        embedPtr = 0L
-                        AppLogger.log("Embed model unloaded (RAM freed for generation)")
-                    }
+                    // Эмбед-модель остаётся в RAM — RAG работает при каждом запросе
                     if (chunks.isNotEmpty()) {
                         "Контекст из базы знаний:\n" +
                                 chunks.joinToString("\n---\n") {
